@@ -38,6 +38,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <time.h>
 #endif
 #if defined(__native_client__)
 #include <sys/select.h>
@@ -192,10 +193,34 @@ sctp_timeout(void *arg SCTP_UNUSED)
 #if defined(__Userspace__)
 #define TIMEOUT_INTERVAL 10
 
+/*
+ * Milliseconds from a monotonic clock, truncated to 32 bits. The value wraps
+ * every 49.7 days: GetTickCount() is a 32-bit count on Windows, and the
+ * clock_gettime() reading is truncated elsewhere. That is safe because callers
+ * only use the unsigned difference of two readings, which is the correct
+ * elapsed time across a wrap as long as the readings are less than 49.7 days
+ * apart.
+ */
+static uint32_t
+sctp_monotonic_msecs(void)
+{
+#if defined(_WIN32)
+	return ((uint32_t)GetTickCount());
+#else
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return ((uint32_t)now.tv_sec * 1000 + (uint32_t)(now.tv_nsec / 1000000));
+#endif
+}
+
 void *
 user_sctp_timer_iterate(void *arg)
 {
+	uint32_t last, now, elapsed;
+
 	sctp_userspace_set_threadname("SCTP timer");
+	last = sctp_monotonic_msecs();
 	for (;;) {
 #if defined(_WIN32)
 		Sleep(TIMEOUT_INTERVAL);
@@ -211,7 +236,20 @@ user_sctp_timer_iterate(void *arg)
 		if (atomic_cmpset_int(&SCTP_BASE_VAR(timer_thread_should_exit), 1, 1)) {
 			break;
 		}
-		sctp_handle_tick(sctp_msecs_to_ticks(TIMEOUT_INTERVAL));
+		/*
+		 * The sleep can last much longer than TIMEOUT_INTERVAL on a loaded
+		 * system, so advance the timers by the time that actually elapsed.
+		 * Cap the step at the largest RTO: every retransmission timer still
+		 * fires once after a long stall, such as a suspended system, and the
+		 * step stays far below the range of the tick comparisons.
+		 */
+		now = sctp_monotonic_msecs();
+		elapsed = now - last;
+		last = now;
+		if (elapsed > SCTP_RTO_UPPER_BOUND) {
+			elapsed = SCTP_RTO_UPPER_BOUND;
+		}
+		sctp_handle_tick(sctp_msecs_to_ticks(elapsed));
 	}
 	return (NULL);
 }
