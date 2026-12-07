@@ -81,6 +81,11 @@ find_package(Threads)
 # PROGRAMS
 #################################################
 
+if (NOT WIN32)
+	# POSIX threads
+	list(APPEND check_programs test_recv_callback_deadlock.c)
+endif ()
+
 list(APPEND check_programs
 	chargen_server_upcall.c
 	client.c
