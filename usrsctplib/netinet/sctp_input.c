@@ -632,7 +632,11 @@ sctp_handle_heartbeat_ack(struct sctp_heartbeat_chunk *cp,
 			store.sconn.sconn_len = cp->heartbeat.hb_info.addr_len;
 #endif
 			store.sconn.sconn_port = stcb->rport;
-			memcpy(&store.sconn.sconn_addr, cp->heartbeat.hb_info.address, sizeof(void *));
+			/*
+			 * The AF_CONN address is not put on the wire, so
+			 * recover it from the path this chunk was received on.
+			 */
+			store.sconn.sconn_addr = net->ro._l_addr.sconn.sconn_addr;
 		} else {
 			return;
 		}
