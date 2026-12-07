@@ -4317,9 +4317,11 @@ sctp_ulp_notify(uint32_t notification, struct sctp_tcb *stcb,
 				memset(&addr, 0, sizeof(union sctp_sockstore));
 				memset(&rcv, 0, sizeof(struct sctp_rcvinfo));
 				atomic_add_int(&stcb->asoc.refcnt, 1);
+				SCTP_INP_READ_UNLOCK(inp);
 				SCTP_TCB_UNLOCK(stcb);
 				inp->recv_callback(stcb->sctp_socket, addr, NULL, 0, rcv, 0, inp->ulp_info);
 				SCTP_TCB_LOCK(stcb);
+				SCTP_INP_READ_LOCK(inp);
 				atomic_subtract_int(&stcb->asoc.refcnt, 1);
 			}
 		}
@@ -5356,11 +5358,13 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 		}
 		atomic_add_int(&stcb->asoc.refcnt, 1);
 		SCTP_TCB_UNLOCK(stcb);
-		if (inp_read_lock_held == 0) {
-			SCTP_INP_READ_UNLOCK(inp);
-		}
+		/* No usrsctp lock is held in the callback; TCB before read, as elsewhere. */
+		SCTP_INP_READ_UNLOCK(inp);
 		inp->recv_callback(so, addr, buffer, length, rcv, flags, inp->ulp_info);
 		SCTP_TCB_LOCK(stcb);
+		if (inp_read_lock_held) {
+			SCTP_INP_READ_LOCK(inp);
+		}
 		atomic_subtract_int(&stcb->asoc.refcnt, 1);
 	}
 }
