@@ -12251,9 +12251,13 @@ sctp_send_hb(struct sctp_tcb *stcb, struct sctp_nets *net,int so_locked)
 #endif
 #if defined(__Userspace__)
 	case AF_CONN:
-		memcpy(hb->heartbeat.hb_info.address,
-		       &net->ro._l_addr.sconn.sconn_addr,
-		       sizeof(net->ro._l_addr.sconn.sconn_addr));
+		/*
+		 * Don't put the AF_CONN address on the wire, in case this
+		 * is critical for the application. The peer only echoes
+		 * the heartbeat information back, so the address can be
+		 * recovered from the path the HEARTBEAT ACK is received
+		 * on.
+		 */
 		break;
 #endif
 	default:
