@@ -1916,8 +1916,7 @@ sctp_timeout_handler(void *t)
 #endif
 		sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_T3, SCTP_SO_NOT_LOCKED);
 		did_output = true;
-		if ((stcb->asoc.num_send_timers_up == 0) &&
-		    (stcb->asoc.sent_queue_cnt > 0)) {
+		if (stcb->asoc.sent_queue_cnt > 0) {
 			struct sctp_tmit_chunk *chk;
 
 			/*
@@ -1925,6 +1924,9 @@ sctp_timeout_handler(void *t)
 			 * somewhere but no timers running something is
 			 * wrong... so we start a timer on the first chunk
 			 * on the send queue on whatever net it is sent to.
+			 * Don't rely on num_send_timers_up here, since it
+			 * can be too high. Starting a running timer is a
+			 * no-op.
 			 */
 			TAILQ_FOREACH(chk, &stcb->asoc.sent_queue, sctp_next) {
 				if (chk->whoTo != NULL) {
