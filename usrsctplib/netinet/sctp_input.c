@@ -4171,7 +4171,8 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
 		} else if (trunc) {
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
-		} else if (SCTP_TSN_GE(asoc->cumulative_tsn, tsn)) {
+		} else if (TAILQ_EMPTY(&asoc->resetHead) &&
+		           SCTP_TSN_GE(asoc->cumulative_tsn, tsn)) {
 			/* we can do it now */
 			sctp_reset_in_stream(stcb, number_entries, number_entries > 0 ? stream_list : NULL);
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_PERFORMED;

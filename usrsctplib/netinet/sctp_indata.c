@@ -2373,8 +2373,8 @@ finish_express_del:
 		need_reasm_check = 0;
 	}
 	/* check the special flag for stream resets */
-	if (((liste = TAILQ_FIRST(&asoc->resetHead)) != NULL) &&
-	    SCTP_TSN_GE(asoc->cumulative_tsn, liste->tsn)) {
+	while (((liste = TAILQ_FIRST(&asoc->resetHead)) != NULL) &&
+	       SCTP_TSN_GE(asoc->cumulative_tsn, liste->tsn)) {
 		/*
 		 * we have finished working through the backlogged TSN's now
 		 * time to reset streams. 1: call reset function. 2: free
