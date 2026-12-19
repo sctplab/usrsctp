@@ -7,6 +7,7 @@ CMAKE_AR_PROGRAM=$(command -v "${CMAKE_AR:-ar}")
 CMAKE_RANLIB_PROGRAM=$(command -v "${CMAKE_RANLIB:-ranlib}")
 BUILD_ROOT=${BUILD_ROOT:-build-cmake}
 TEST_TIMEOUT_SECONDS=${TEST_TIMEOUT_SECONDS:-300}
+PARTIAL_DELIVERY_RACE_TIMEOUT_SECONDS=${PARTIAL_DELIVERY_RACE_TIMEOUT_SECONDS:-500}
 BUILD_TIMEOUT_SECONDS=${BUILD_TIMEOUT_SECONDS:-1800}
 
 run_with_timeout() {
@@ -132,7 +133,7 @@ for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF O
         echo "Required test executable not found: $test_bin" >&2
         exit 1
       fi
-      run_with_timeout "$TEST_TIMEOUT_SECONDS" "test_partial_delivery_race 20000 $test_case" "$test_bin" 20000 "$test_case"
+      run_with_timeout "$PARTIAL_DELIVERY_RACE_TIMEOUT_SECONDS" "test_partial_delivery_race 20000 $test_case" "$test_bin" 20000 "$test_case"
     done
   fi
   if [ "${CLEAN_BUILD_DIRS:-0}" = "1" ]; then

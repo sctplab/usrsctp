@@ -1,4 +1,4 @@
-name: Fuzzing - Continuous and scheduled checks
+name: CIFuzz
 
 on:
   push:
@@ -37,7 +37,7 @@ jobs:
             -Dsctp_invariants=1 \
             -Dsctp_debug=1 \
             -Dsctp_werror=0
-          cmake --build build-fuzz --target fuzzer_connect_multi fuzzer_socket_options --parallel 2
+          cmake --build build-fuzz --target fuzzer_connect_multi fuzzer_socket_options fuzzer_fragment fuzzer_listen --parallel 2
       - name: Run socket-options fuzzer smoke test
         shell: bash
         run: |
@@ -68,6 +68,32 @@ jobs:
             tail -n 100 fuzz-smoke.log
             exit "$status"
           fi
+      - name: Run fragment fuzzer smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p fragment-corpus
+          cp -a fuzzer/CORPUS_FRAGMENT/. fragment-corpus/
+          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-fuzz/fuzzer/fuzzer_fragment -max_total_time=60 -dict=fuzzer/fuzzer_fragment.dict fragment-corpus > fragment-fuzz.log 2>&1; then
+            echo "Fragment smoke fuzzing completed successfully (60 seconds)."
+          else
+            status=$?
+            tail -n 100 fragment-fuzz.log
+            exit "$status"
+          fi
+      - name: Run listen fuzzer smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p listen-corpus
+          cp -a fuzzer/CORPUS_LISTEN/. listen-corpus/
+          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-fuzz/fuzzer/fuzzer_listen -max_total_time=60 listen-corpus > listen-fuzz.log 2>&1; then
+            echo "Listen smoke fuzzing completed successfully (60 seconds)."
+          else
+            status=$?
+            tail -n 100 listen-fuzz.log
+            exit "$status"
+          fi
       - name: Upload smoke crash artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -76,6 +102,99 @@ jobs:
           path: |
             smoke-corpus/
             fuzz-smoke.log
+            crash-*
+            oom-*
+            timeout-*
+          if-no-files-found: ignore
+
+  full-fuzz-audit:
+    name: Fuzz - Full committed corpus audit on PR source
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/buildbot-github-actions-v2') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out candidate source
+        uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install --yes clang cmake ninja-build
+      - name: Build candidate AddressSanitizer fuzzer
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -Dsctp_build_programs=0 \
+            -Dsctp_build_fuzzer=1 \
+            -Dsctp_sanitizer_address=1 \
+            -Dsctp_invariants=1 \
+            -Dsctp_debug=1 \
+            -Dsctp_werror=0
+          cmake --build build-fuzz --target fuzzer_connect_multi fuzzer_socket_options fuzzer_fragment fuzzer_listen --parallel 2
+      - name: Audit committed source corpora
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit-corpus
+          cp -a fuzzer/CORPUS_CONNECT/. audit-corpus/
+          cp -a tests/fuzz-corpus/fuzzer_connect/. audit-corpus/
+          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 \
+            ./build-fuzz/fuzzer/fuzzer_connect_multi -max_total_time=600 audit-corpus > fuzz-audit.log 2>&1; then
+            echo "Full corpus audit completed successfully (600 seconds)."
+          else
+            status=$?
+            echo "Full corpus audit failed; last 100 log lines:"
+            tail -n 100 fuzz-audit.log
+            exit "$status"
+          fi
+      - name: Audit socket-options corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p socket-options-audit-corpus
+          cp -a fuzzer/CORPUS_SOCKET_OPTIONS/. socket-options-audit-corpus/
+          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-fuzz/fuzzer/fuzzer_socket_options -max_total_time=600 socket-options-audit-corpus > socket-options-audit.log 2>&1; then
+            echo "Socket-options corpus audit completed successfully (600 seconds)."
+          else
+            status=$?
+            echo "Socket-options corpus audit failed; last 100 log lines:"
+            tail -n 100 socket-options-audit.log
+            exit "$status"
+          fi
+      - name: Audit fragment and listen corpora
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p fragment-audit-corpus listen-audit-corpus
+          cp -a fuzzer/CORPUS_FRAGMENT/. fragment-audit-corpus/
+          cp -a fuzzer/CORPUS_LISTEN/. listen-audit-corpus/
+          run_audit() {
+            name="$1"
+            binary="$2"
+            corpus="$3"
+            shift 3
+            if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 "$binary" -max_total_time=600 "$@" "$corpus" > "$name-audit.log" 2>&1; then
+              echo "$name corpus audit completed successfully (600 seconds)."
+            else
+              status=$?
+              echo "$name corpus audit failed; last 100 log lines:"
+              tail -n 100 "$name-audit.log"
+              exit "$status"
+            fi
+          }
+          run_audit fragment ./build-fuzz/fuzzer/fuzzer_fragment fragment-audit-corpus -dict=fuzzer/fuzzer_fragment.dict
+          run_audit listen ./build-fuzz/fuzzer/fuzzer_listen listen-audit-corpus
+      - name: Upload full-audit crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-fuzz-audit-crashes
+          path: |
+            audit-corpus/
+            fuzz-audit.log
+            socket-options-audit-corpus/
+            socket-options-audit.log
+            fragment-audit-corpus/
+            fragment-audit.log
+            listen-audit-corpus/
+            listen-audit.log
             crash-*
             oom-*
             timeout-*
@@ -137,54 +256,3 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 ./build-callback-tsan/programs/test_recv_callback_deadlock
           TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 ./build-callback-tsan/programs/test_forward_tsn_callback_race
           TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 ./build-callback-tsan/programs/test_callback_reentrancy assoc_down
-
-  full-fuzz-audit:
-    name: Fuzz - Full committed corpus audit on PR source
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/buildbot-github-actions-v2') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Check out candidate source
-        uses: actions/checkout@v4
-      - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install --yes clang cmake ninja-build
-      - name: Build candidate AddressSanitizer fuzzer
-        run: |
-          cmake -S . -B build-fuzz -G Ninja \
-            -DCMAKE_C_COMPILER=clang \
-            -Dsctp_build_programs=0 \
-            -Dsctp_build_fuzzer=1 \
-            -Dsctp_sanitizer_address=1 \
-            -Dsctp_invariants=1 \
-            -Dsctp_debug=1 \
-            -Dsctp_werror=0
-          cmake --build build-fuzz --target fuzzer_connect_multi --parallel 2
-      - name: Audit committed source corpora
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p audit-corpus
-          cp -a fuzzer/CORPUS_CONNECT/. audit-corpus/
-          cp -a tests/fuzz-corpus/fuzzer_connect/. audit-corpus/
-          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 \
-            ./build-fuzz/fuzzer/fuzzer_connect_multi -max_total_time=600 audit-corpus > fuzz-audit.log 2>&1; then
-            echo "Full corpus audit completed successfully (600 seconds)."
-          else
-            status=$?
-            echo "Full corpus audit failed; last 100 log lines:"
-            tail -n 100 fuzz-audit.log
-            exit "$status"
-          fi
-      - name: Upload full-audit crash artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: full-fuzz-audit-crashes
-          path: |
-            audit-corpus/
-            fuzz-audit.log
-            crash-*
-            oom-*
-            timeout-*
-          if-no-files-found: ignore
-
