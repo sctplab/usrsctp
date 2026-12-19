@@ -192,6 +192,10 @@ endif()
 
 target_link_libraries(usrsctp ${CMAKE_THREAD_LIBS_INIT})
 
+if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+    target_link_libraries(usrsctp PUBLIC socket)
+endif()
+
 if (WIN32)
 	message(STATUS "link library: ws2_32")
 	target_link_libraries(usrsctp ws2_32 iphlpapi)

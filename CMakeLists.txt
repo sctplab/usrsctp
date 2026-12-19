@@ -32,6 +32,10 @@
 cmake_minimum_required(VERSION 3.0...3.10)
 project(usrsctplib C)
 
+if (CMAKE_SYSTEM_NAME STREQUAL "QNX")
+	add_definitions(-D_QNX_SOURCE)
+endif ()
+
 # Match the RFC 2292 IPv6 socket API used by the Autotools build on Apple.
 if (APPLE)
 	add_definitions(-D__APPLE_USE_RFC_2292)
@@ -105,7 +109,9 @@ endif ()
 # CHECK FOR TYPES AND FUNCTIONS
 #################################################
 
-check_include_files("sys/queue.h" have_sys_queue_h)
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "QNX")
+	check_include_files("sys/queue.h" have_sys_queue_h)
+endif ()
 if (have_sys_queue_h)
 	add_definitions(-DHAVE_SYS_QUEUE_H)
 endif ()

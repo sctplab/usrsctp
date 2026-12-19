@@ -180,7 +180,11 @@ static int fd = -1;
 void
 init_random(void)
 {
+	#ifdef __QNX__
+	fd = open("/dev/random", O_RDONLY);
+#else
 	fd = open("/dev/urandom", O_RDONLY);
+#endif
 	return;
 }
 

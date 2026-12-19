@@ -43,6 +43,9 @@ case $host_os in
 darwin*)
   CFLAGS="$CFLAGS -std=c99 -Wno-deprecated-declarations -D__APPLE_USE_RFC_2292"
   ;;
+*qnx*)
+  CFLAGS="$CFLAGS -std=c99 -D_QNX_SOURCE"
+  ;;
 dragonfly*)
   CFLAGS="$CFLAGS -std=c99 -pthread"
   ;;
@@ -148,7 +151,10 @@ AC_CHECK_FUNCS(socket, , AC_CHECK_LIB(socket, socket))
 AC_CHECK_FUNCS(inet_addr, , AC_CHECK_LIB(nsl, inet_addr))
 
 AC_CHECK_HEADERS(stdatomic.h)
-AC_CHECK_HEADERS(sys/queue.h)
+case $host_os in
+  *qnx*) ;;
+  *) AC_CHECK_HEADERS(sys/queue.h) ;;
+esac
 AC_CHECK_HEADERS(linux/if_addr.h, [], [], [#include <sys/socket.h>])
 AC_CHECK_HEADERS(linux/rtnetlink.h, [], [], [#include <sys/socket.h>])
 AC_CHECK_HEADERS(netinet/ip_icmp.h, [], [], [#include <netinet/ip.h>])

@@ -93,7 +93,7 @@ struct ip6_hdr {
 #define s6_addr32 __u6_addr.__u6_addr32
 #endif
 
-#if !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__DragonFly__)
+#if !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__DragonFly__) && !defined(__QNX__)
 struct route_in6 {
 	struct	rtentry *ro_rt;
 	struct	llentry *ro_lle;

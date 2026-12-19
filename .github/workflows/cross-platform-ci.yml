@@ -2,7 +2,7 @@ name: Cross-platform CI
 
 on:
   push:
-    branches: [master, ci/buildbot-github-actions-v2, github-actions, ci/buildbot-validation]
+    branches: [master, ci/buildbot-github-actions-v2, github-actions, ci/buildbot-validation, ci/qnx-hosted-qemu]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -103,30 +103,37 @@ jobs:
           cmake --build "build-${{ matrix.sdk }}" --config Release --target usrsctp
 
   qnx:
-    if: vars.QNX_SDK_AVAILABLE == 'true'
-    name: QNX - CMake and Autotools
-    runs-on: [self-hosted, qnx]
-    timeout-minutes: 90
+    name: QNX 8.0 - GitHub-hosted QEMU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
-      - name: Verify QNX toolchain
-        shell: bash
-        run: |
-          test -n "$QNX_HOST"
-          test -n "$QNX_TARGET"
-          command -v qcc
-      - name: Build with CMake
-        shell: bash
-        run: |
-          cmake -S . -B build-qnx -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_C_COMPILER=qcc \
-            -Dsctp_build_programs=OFF -Dsctp_werror=ON
-          cmake --build build-qnx --parallel 2
-      - name: Build with Autotools
-        shell: bash
-        run: |
-          ./bootstrap
-          ./configure CC=qcc --disable-programs --enable-warnings-as-errors
-          make -j2
+      - name: Build and test on QNX 8.0
+        uses: big14way/setup-qnx@b0e7a08b64eb49509f5f0255f0de1f8833e2f43e
+        with:
+          myqnx-user: ${{ secrets.MYQNX_USER }}
+          myqnx-password: ${{ secrets.MYQNX_PASSWORD }}
+          cache-passphrase: ${{ secrets.QNX_CACHE_PASSPHRASE }}
+          accept-qnx-license: ${{ vars.ACCEPT_QNX_LICENSE }}
+          build: |
+            cmake -S . -B build-qnx -DCMAKE_TOOLCHAIN_FILE="$SETUP_QNX_TOOLCHAIN" \
+              -Dsctp_build_programs=ON -Dsctp_werror=ON
+            cmake --build build-qnx --parallel 2
+          files: |
+            build-qnx/programs/test_recv_callback_deadlock
+            build-qnx/programs/test_forward_tsn_callback_race
+            build-qnx/programs/test_partial_delivery_race
+            build-qnx/programs/test_callback_reentrancy
+            build-qnx/programs/test_close_race
+          test: |
+            set -eu
+            ./test_recv_callback_deadlock
+            ./test_forward_tsn_callback_race
+            ./test_partial_delivery_race 100 unordered
+            ./test_callback_reentrancy getsockopt
+            ./test_callback_reentrancy get_events
+            ./test_callback_reentrancy assoc_down
+            ./test_close_race 100 input
 
   freebsd:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
