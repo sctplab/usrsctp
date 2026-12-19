@@ -1,3 +1,8 @@
+/* GNU Hurd's glibc exposes struct in6_pktinfo under _GNU_SOURCE. */
+#if defined(__GNU__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 /*-
  * Copyright (c) 2009-2010 Brad Penoff
  * Copyright (c) 2009-2010 Humaira Kamal

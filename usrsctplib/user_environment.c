@@ -172,7 +172,7 @@ finish_random(void)
 {
 	return;
 }
-#elif (defined(__ANDROID__) && (__ANDROID_API__ < 28)) || defined(__QNX__) || defined(__EMSCRIPTEN__) || defined(__sun)
+#elif (defined(__ANDROID__) && (__ANDROID_API__ < 28)) || defined(__QNX__) || defined(__EMSCRIPTEN__) || defined(__sun) || defined(__GNU__)
 #include <fcntl.h>
 
 static int fd = -1;

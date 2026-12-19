@@ -273,6 +273,132 @@ jobs:
             set -eux
             sh .github/scripts/build-unix.sh gmake
 
+  gnu-hurd:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: GNU Hurd - Autotools and CMake feature matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test on GNU Hurd
+        uses: vmactions/hurd-vm@430b769cb10d4019d62abb78fa4c48d29ef51765
+        with:
+          release: "2025"
+          arch: x86_64
+          mem: 4096
+          cpu: 1
+          sync: rsync
+          cache-after-prepare: true
+          prepare: |
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake autoconf automake libtool pkg-config gdb
+          run: |
+            set -eux
+            ulimit -c unlimited
+            collect_ekr_loop_diagnostics() {
+              status=$?
+              trap - EXIT
+              if [ "$status" -ne 0 ]; then
+                echo "GNU Hurd test failed; searching for core dumps"
+                find . -type f \( -name core -o -name 'core.*' -o -name '*.core' \) -print
+                core_found=0
+                for core in $(find . -type f \( -name core -o -name 'core.*' -o -name '*.core' \)); do
+                  core_found=1
+                  echo "===== GNU Hurd GDB backtrace: $core ====="
+                  gdb -batch "$PWD/build-cmake-ON-ON-ON/programs/ekr_loop" -c "$core" \
+                    -ex 'set pagination off' -ex 'info threads' -ex 'thread apply all bt full' || true
+                done
+                if [ "$core_found" -eq 0 ]; then
+                  echo "No core file found; rerunning ekr_loop under GDB to capture the abort backtrace"
+                  gdb -batch "$PWD/build-cmake-ON-ON-ON/programs/ekr_loop" \
+                    -ex 'set pagination off' -ex 'handle SIGABRT stop print nopass' \
+                    -ex run -ex 'info threads' -ex 'thread apply all bt full' || true
+                fi
+              fi
+              exit "$status"
+            }
+            trap collect_ekr_loop_diagnostics EXIT
+            CFLAGS="-D_GNU_SOURCE -pthread" sh .github/scripts/build-unix.sh make
+
+  gnu-hurd-asan:
+    if: ${{ github.event_name == 'pull_request' }}
+    name: GNU Hurd - AddressSanitizer comparison
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out pull request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check out pull request base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: source-base
+      - name: Build and compare under AddressSanitizer on GNU Hurd
+        uses: vmactions/hurd-vm@430b769cb10d4019d62abb78fa4c48d29ef51765
+        with:
+          release: "2025"
+          arch: x86_64
+          mem: 4096
+          cpu: 1
+          sync: rsync
+          cache-after-prepare: true
+          prepare: |
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+          run: |
+            set -eu
+            if ! printf 'int main(void) { return 0; }\n' | cc -x c -fsanitize=address,undefined,signed-integer-overflow -fno-omit-frame-pointer -o /tmp/asan-probe -; then
+              echo "SKIP: GNU Hurd compiler does not support the required sanitizer runtime."
+              exit 0
+            fi
+            if ! ASAN_OPTIONS=detect_leaks=0 /tmp/asan-probe; then
+              echo "SKIP: GNU Hurd AddressSanitizer runtime is not executable with this toolchain."
+              exit 0
+            fi
+            build_one() {
+              source_dir="$1"
+              build_dir="$2"
+              cmake -S "$source_dir" -B "$build_dir" \
+                -DCMAKE_BUILD_TYPE=Debug \
+                -Dsctp_sanitizer_address=ON \
+                -Dsctp_invariants=ON \
+                -Dsctp_debug=ON \
+                -Dsctp_build_programs=ON \
+                -Dsctp_build_fuzzer=OFF \
+                -Dsctp_werror=OFF
+              cmake --build "$build_dir" --target ekr_loop --parallel 2
+            }
+            build_one . build-hurd-asan-head
+            build_one source-base build-hurd-asan-base
+            set +e
+            ASAN_OPTIONS=abort_on_error=1:detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 timeout 300 ./build-hurd-asan-head/programs/ekr_loop > ekr-loop-head-asan.log 2>&1
+            head_status=$?
+            ASAN_OPTIONS=abort_on_error=1:detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 timeout 300 ./build-hurd-asan-base/programs/ekr_loop > ekr-loop-base-asan.log 2>&1
+            base_status=$?
+            set -e
+            {
+              echo "GNU Hurd ASan comparison"
+              echo "PR head exit status: $head_status"
+              echo "PR base exit status: $base_status"
+            } > asan-comparison.txt
+            cat asan-comparison.txt
+            cat ekr-loop-head-asan.log
+            cat ekr-loop-base-asan.log
+            test "$head_status" -eq 0 -a "$base_status" -eq 0
+      - name: Upload GNU Hurd sanitizer logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gnu-hurd-asan-comparison
+          path: |
+            asan-comparison.txt
+            ekr-loop-head-asan.log
+            ekr-loop-base-asan.log
+          if-no-files-found: ignore
+          retention-days: 14
+
   windows:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
     name: Windows - MSVC, NMake and MinGW (x86/x64)

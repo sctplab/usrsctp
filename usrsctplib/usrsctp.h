@@ -125,7 +125,7 @@ struct sctp_common_header {
  */
 #if defined(__APPLE__) || defined(__Bitrig__) || defined(__DragonFly__) || \
     defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || \
-    defined(__QNX__)
+    defined(__QNX__) || defined(__GNU__) || defined(__gnu_hurd__)
 struct sockaddr_conn {
 	uint8_t sconn_len;
 	uint8_t sconn_family;

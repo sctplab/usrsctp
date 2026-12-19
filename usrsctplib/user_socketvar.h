@@ -58,6 +58,9 @@
 #define UIO_MAXIOV 1024
 #define ERESTART (-1)
 #endif
+#if defined(__GNU__) && !defined(UIO_MAXIOV)
+#define UIO_MAXIOV 1024
+#endif
 
 enum sctp_uio_rw { SCTP_UIO_READ, SCTP_UIO_WRITE };
 
@@ -152,7 +155,7 @@ struct socket {
 	short	so_timeo;		/* (g) connection timeout */
 	userland_cond_t timeo_cond;      /* timeo_cond condition variable being used in wakeup */
 
-	u_short	so_error;		/* (f) error affecting connection */
+	int	so_error;		/* (f) error affecting connection */
 	struct	sigio *so_sigio;	/* [sg] information for async I/O or
 					   out of band data (SIGURG) */
 	u_long	so_oobmark;		/* (c) chars to oob mark */

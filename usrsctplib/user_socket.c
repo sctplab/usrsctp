@@ -1095,7 +1095,7 @@ userspace_sctp_recvmsg(struct socket *so,
 	if (error) {
 		if ((auio.sctp_uio_resid != ulen) &&
 		    (error == EINTR ||
-#if !defined(__NetBSD__)
+#if defined(ERESTART)
 		     error == ERESTART ||
 #endif
 		     error == EWOULDBLOCK)) {
@@ -1188,7 +1188,7 @@ usrsctp_recvv(struct socket *so,
 	if (errno) {
 		if ((auio.sctp_uio_resid != ulen) &&
 		    (errno == EINTR ||
-#if !defined(__NetBSD__)
+#if defined(ERESTART)
 		     errno == ERESTART ||
 #endif
 		     errno == EWOULDBLOCK)) {
@@ -2004,10 +2004,10 @@ int user_connect(struct socket *so, struct sockaddr *sa)
 		error = pthread_cond_wait(SOCK_COND(so), SOCK_MTX(so));
 #endif
 		if (error) {
-#if defined(__NetBSD__)
-			if (error == EINTR) {
-#else
+#if defined(ERESTART)
 			if (error == EINTR || error == ERESTART) {
+#else
+			if (error == EINTR) {
 #endif
 				interrupted = 1;
 			}
@@ -2024,7 +2024,7 @@ bad:
 	if (!interrupted) {
 		so->so_state &= ~SS_ISCONNECTING;
 	}
-#if !defined(__NetBSD__)
+#if defined(ERESTART)
 	if (error == ERESTART) {
 		error = EINTR;
 	}

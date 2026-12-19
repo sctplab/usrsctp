@@ -56,6 +56,10 @@ freebsd*)
     LDFLAGS="$LDFLAGS -Qunused-arguments"
   fi
   ;;
+gnu*)
+  CFLAGS="$CFLAGS -pthread"
+  LDFLAGS="$LDFLAGS -pthread"
+  ;;
 linux*)
   CFLAGS="$CFLAGS -std=c99 -pthread -D_GNU_SOURCE -Wno-address-of-packed-member"
   ;;
@@ -189,6 +193,8 @@ AC_CHECK_MEMBER(struct sockaddr_in6.sin6_len,
 
 x_save_CFLAGS="$CFLAGS"
 CFLAGS="$CFLAGS -I$srcdir"
+# Do not reuse a member result from a cache created for another target.
+unset ac_cv_member_struct_sockaddr_conn_sconn_len
 AC_CHECK_MEMBER(struct sockaddr_conn.sconn_len,
                 AC_DEFINE(HAVE_SCONN_LEN, 1, [Define this if your userland stack has sconn_len in sockaddr_conn struct.]),,
                 [#include "usrsctplib/usrsctp.h"])
