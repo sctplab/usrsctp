@@ -32,6 +32,11 @@
 cmake_minimum_required(VERSION 3.0...3.10)
 project(usrsctplib C)
 
+# Match the RFC 2292 IPv6 socket API used by the Autotools build on Apple.
+if (APPLE)
+	add_definitions(-D__APPLE_USE_RFC_2292)
+endif ()
+
 # Debug build type as default
 if (NOT CMAKE_BUILD_TYPE)
 	message(STATUS "No build type selected, using DEBUG")

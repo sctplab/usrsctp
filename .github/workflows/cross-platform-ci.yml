@@ -70,6 +70,64 @@ jobs:
           AUTOTOOLS_ONLY: '1'
         run: sh .github/scripts/build-unix.sh gmake
 
+  apple-sdk:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: Apple SDK - iOS, tvOS and watchOS
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: iphoneos
+            target: iOS
+            deployment: "13.0"
+          - sdk: appletvos
+            target: tvOS
+            deployment: "13.0"
+          - sdk: watchos
+            target: watchOS
+            deployment: "6.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Apple SDK build
+        shell: bash
+        run: |
+          sdk_path="$(xcrun --sdk ${{ matrix.sdk }} --show-sdk-path)"
+          cmake -S . -B "build-${{ matrix.sdk }}" -G Xcode \
+            -DCMAKE_SYSTEM_NAME=${{ matrix.target }} \
+            -DCMAKE_OSX_SYSROOT="$sdk_path" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.deployment }} \
+            -Dsctp_build_programs=OFF -Dsctp_werror=ON
+          cmake --build "build-${{ matrix.sdk }}" --config Release --target usrsctp
+
+  qnx:
+    if: vars.QNX_SDK_AVAILABLE == 'true'
+    name: QNX - CMake and Autotools
+    runs-on: [self-hosted, qnx]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify QNX toolchain
+        shell: bash
+        run: |
+          test -n "$QNX_HOST"
+          test -n "$QNX_TARGET"
+          command -v qcc
+      - name: Build with CMake
+        shell: bash
+        run: |
+          cmake -S . -B build-qnx -DCMAKE_SYSTEM_NAME=QNX -DCMAKE_C_COMPILER=qcc \
+            -Dsctp_build_programs=OFF -Dsctp_werror=ON
+          cmake --build build-qnx --parallel 2
+      - name: Build with Autotools
+        shell: bash
+        run: |
+          ./bootstrap
+          ./configure CC=qcc --disable-programs --enable-warnings-as-errors
+          make -j2
+
   freebsd:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
     name: FreeBSD - Autotools and CMake feature matrix
