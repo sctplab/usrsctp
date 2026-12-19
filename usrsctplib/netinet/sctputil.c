@@ -253,46 +253,6 @@ sctp_dispatch_recv_callbacks(void)
 #define SCTP_ADDR_WQ_TRACE(event, asc, count, result) ((void)0)
 #endif
 
-#if defined(SCTP_FUZZ_TRACE)
-#include <pthread.h>
-#include <stdio.h>
-static unsigned long long sctp_fuzz_trace_sequence;
-#define SCTP_FUZZ_TRACE_READQ(event, inp, control, held) \
-	do { \
-		fprintf(stderr, "SCTP_READQ seq=%llu tid=%llu event=%s inp=%p control=%p control_data=%p mbuf=%p cp_len=%zd mbuf_len=%zd read_lock=%d socket_lock=%d\n", \
-		        (unsigned long long)__sync_add_and_fetch(&sctp_fuzz_trace_sequence, 1), \
-		        (unsigned long long)pthread_self(), event, (void *)(inp), \
-		        (void *)(control), (void *)(trace_data), (void *)(m), cp_len, my_len, (held), hold_sblock); \
-	} while (0)
-#define SCTP_FUZZ_TRACE_MBUF(event, inp, control, mbuf, bytes) \
-	do { \
-		fprintf(stderr, "SCTP_MBUF seq=%llu tid=%llu event=%s inp=%p control=%p control_data=%p mbuf=%p data=%p next=%p len=%d bytes=%zd read_lock=%d socket_lock=%d\n", \
-		        (unsigned long long)__sync_add_and_fetch(&sctp_fuzz_trace_sequence, 1), \
-		        (unsigned long long)pthread_self(), event, (void *)(inp), \
-		        (void *)(control), (void *)(trace_data), (void *)(mbuf), \
-		        (mbuf) ? (void *)mtod((mbuf), char *) : NULL, \
-		        (mbuf) ? (void *)SCTP_BUF_NEXT(mbuf) : NULL, \
-		        (mbuf) ? SCTP_BUF_LEN(mbuf) : -1, (bytes), hold_rlock, hold_sblock); \
-	} while (0)
-#define SCTP_FUZZ_TRACE_CALLBACK(event, inp, stcb, control, data_ptr, length, read_lock) \
-	fprintf(stderr, "SCTP_CALLBACK seq=%llu tid=%llu event=%s inp=%p stcb=%p control=%p control_data=%p length=%u read_lock=%d\n", \
-	        (unsigned long long)__sync_add_and_fetch(&sctp_fuzz_trace_sequence, 1), \
-	        (unsigned long long)pthread_self(), event, (void *)(inp), \
-	        (void *)(stcb), (void *)(control), (void *)(data_ptr), \
-	        (unsigned int)(length), (read_lock))
-#define SCTP_FUZZ_TRACE_SET_DATA(data) (trace_data = (data))
-#define SCTP_FUZZ_TRACE_HELD(event, inp, control, held) \
-	fprintf(stderr, "SCTP_HELD seq=%llu tid=%llu event=%s inp=%p control=%p local_held=%u read_lock=%d socket_lock=%d\n", \
-	        (unsigned long long)__sync_add_and_fetch(&sctp_fuzz_trace_sequence, 1), \
-	        (unsigned long long)pthread_self(), event, (void *)(inp), \
-	        (void *)(control), (unsigned int)(held), hold_rlock, hold_sblock)
-#else
-#define SCTP_FUZZ_TRACE_READQ(event, inp, control, held) ((void)0)
-#define SCTP_FUZZ_TRACE_MBUF(event, inp, control, mbuf, bytes) ((void)0)
-#define SCTP_FUZZ_TRACE_CALLBACK(event, inp, stcb, control, data_ptr, length, read_lock) ((void)0)
-#define SCTP_FUZZ_TRACE_SET_DATA(data) ((void)0)
-#define SCTP_FUZZ_TRACE_HELD(event, inp, control, held) ((void)0)
-#endif
 #if defined(__Userspace__)
 #include <netinet/sctp_constants.h>
 #endif
@@ -5552,19 +5512,12 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
                           int inp_read_lock_held)
 {
 	uint32_t pd_point, length;
-#if defined(SCTP_FUZZ_TRACE)
-	struct mbuf *trace_mbuf = NULL;
-#endif
 
 	if ((inp->recv_callback == NULL) ||
 	    (stcb == NULL) ||
 	    (stcb->sctp_socket == NULL)) {
 		return;
 	}
-#if defined(SCTP_FUZZ_TRACE)
-	trace_mbuf = control->data;
-#endif
-	SCTP_FUZZ_TRACE_CALLBACK("partial-delivery-enter", inp, stcb, control, trace_mbuf, control->length, inp_read_lock_held);
 	length = control->length;
 	if (stcb != NULL && stcb->sctp_socket != NULL) {
 		pd_point = min(SCTP_SB_LIMIT_RCV(stcb->sctp_socket) >> SCTP_PARTIAL_DELIVERY_SHIFT,
@@ -5640,10 +5593,8 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 				sctp_sbfree(control, control->stcb, &so->so_rcv, m);
 			}
 		}
-		SCTP_FUZZ_TRACE_CALLBACK("partial-delivery-free-before", inp, stcb, control, trace_mbuf, length, inp_read_lock_held);
 		sctp_m_freem(control->data);
 		control->data = NULL;
-		SCTP_FUZZ_TRACE_CALLBACK("partial-delivery-free-after", inp, stcb, control, trace_mbuf, length, inp_read_lock_held);
 		control->tail_mbuf = NULL;
 		control->length = 0;
 		if (control->end_added) {
@@ -6398,9 +6349,6 @@ sctp_sorecvmsg(struct socket *so,
 	int error = 0;
 	struct sctp_queued_to_read *control = NULL, *ctl = NULL, *nxt = NULL;
 	struct mbuf *m = NULL;
-#if defined(SCTP_FUZZ_TRACE)
-	struct mbuf *trace_data = NULL;
-#endif
 	struct sctp_tcb *stcb = NULL;
 	int wakeup_read_socket = 0;
 	int freecnt_applied = 0;
@@ -6613,26 +6561,19 @@ sctp_sorecvmsg(struct socket *so,
 #endif
 	/* we possibly have data we can read */
 	if (hold_rlock == 0) {
-		SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 		hold_rlock = 1;
 	}
 	/*sa_ignore FREED_MEMORY*/
-	SCTP_FUZZ_TRACE_READQ("queue-lookup", inp, NULL, hold_rlock);
 	control = TAILQ_FIRST(&inp->read_queue);
 	m = NULL;
-	SCTP_FUZZ_TRACE_SET_DATA((control != NULL) ? control->data : NULL);
-	SCTP_FUZZ_TRACE_READQ("queue-selected", inp, control, hold_rlock);
 	if (control == NULL) {
 		/* This could be happening since
 		 * the appender did the increment but as not
 		 * yet did the tailq insert onto the read_queue
 		 */
 		if (hold_rlock == 0) {
-			SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 		}
 		control = TAILQ_FIRST(&inp->read_queue);
 		if ((control == NULL) && (SCTP_SBAVAIL(&so->so_rcv) > 0)) {
@@ -6641,9 +6582,7 @@ sctp_sorecvmsg(struct socket *so,
 #endif
 			SCTP_SB_CLEAR(so->so_rcv);
 		}
-		SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 		hold_rlock = 0;
 		goto restart;
 	}
@@ -6656,9 +6595,7 @@ sctp_sorecvmsg(struct socket *so,
 		 */
 		if (hold_rlock == 0) {
 			hold_rlock = 1;
-			SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 		}
 		control->held_length = 0;
 		if (control->data) {
@@ -6677,18 +6614,14 @@ sctp_sorecvmsg(struct socket *so,
 			control->length = cnt;
 		} else {
 			/* remove it */
-			SCTP_FUZZ_TRACE_READQ("queue-remove", inp, control, hold_rlock);
 			TAILQ_REMOVE(&inp->read_queue, control, next);
 			/* Add back any hidden data */
 			sctp_free_remote_addr(control->whoFrom);
-			SCTP_FUZZ_TRACE_READQ("queue-free", inp, control, hold_rlock);
 			sctp_free_a_readq(stcb, control);
 		}
 		if (hold_rlock) {
 			hold_rlock = 0;
-			SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 		}
 		goto restart;
 	}
@@ -6697,9 +6630,7 @@ sctp_sorecvmsg(struct socket *so,
 		/* Do we also need to check for (control->pdapi_aborted == 1)? */
 		if (hold_rlock == 0) {
 			hold_rlock = 1;
-			SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 		}
 		TAILQ_REMOVE(&inp->read_queue, control, next);
 		if (control->data) {
@@ -6725,9 +6656,7 @@ sctp_sorecvmsg(struct socket *so,
 		sctp_free_a_readq(stcb, control);
 		if (hold_rlock) {
 			hold_rlock = 0;
-			SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 		}
 		goto restart;
 	}
@@ -6779,27 +6708,30 @@ sctp_sorecvmsg(struct socket *so,
 		 */
 		held_length = SCTP_SBAVAIL(&so->so_rcv);
 		control->held_length = SCTP_SBAVAIL(&so->so_rcv);
+		/*
+		 * restart may wait in sbwait() for more data. Never sleep while
+		 * holding the read-queue lock: the input thread needs it to append
+		 * the remaining fragments that wake this receiver.
+		 */
+		if (hold_rlock) {
+			SCTP_INP_READ_UNLOCK(inp);
+			hold_rlock = 0;
+		}
 		goto restart;
 	}
 	/* Clear the held length since there is something to read */
 	control->held_length = 0;
  found_one:
 	m = NULL;
-	SCTP_FUZZ_TRACE_SET_DATA(control->data);
-	SCTP_FUZZ_TRACE_READQ("found-one", inp, control, hold_rlock);
 	/*
 	 * If we reach here, control has a some data for us to read off.
 	 * Note that stcb COULD be NULL.
 	 */
 	if (hold_rlock == 0) {
 		hold_rlock = 1;
-		SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 	}
-	SCTP_FUZZ_TRACE_READQ("before-control-deref", inp, control, hold_rlock);
 	control->some_taken = 1;
-	SCTP_FUZZ_TRACE_READQ("before-stcb-deref", inp, control, hold_rlock);
 	stcb = control->stcb;
 	if (stcb) {
 		if ((control->do_not_ref_stcb == 0) &&
@@ -6980,9 +6912,7 @@ sctp_sorecvmsg(struct socket *so,
 	}
 #if !defined(__Userspace__)
 	if (hold_rlock) {
-		SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 		hold_rlock = 0;
 	}
 	if (hold_sblock) {
@@ -6995,8 +6925,6 @@ sctp_sorecvmsg(struct socket *so,
 		/* copy out each mbuf in the chain up to length */
 	get_more_data:
 		m = control->data;
-		SCTP_FUZZ_TRACE_SET_DATA(m);
-		SCTP_FUZZ_TRACE_READQ("mbuf-selected", inp, control, hold_rlock);
 		while (m) {
 			/* Move out all we can */
 #if defined(__APPLE__) && !defined(__Userspace__)
@@ -7008,29 +6936,22 @@ sctp_sorecvmsg(struct socket *so,
 #else
 			cp_len = SCTP_UIO_RESID(uio);
 #endif
-			SCTP_FUZZ_TRACE_READQ("mbuf-length-before", inp, control, hold_rlock);
 			my_len = SCTP_BUF_LEN(m);
-			SCTP_FUZZ_TRACE_READQ("mbuf-length-after", inp, control, hold_rlock);
 			if (cp_len > my_len) {
 				/* not enough in this buf */
 				cp_len = my_len;
 			}
 #if !defined(__Userspace__)
 			if (hold_rlock) {
-				SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 				hold_rlock = 0;
 			}
 #endif
 #if defined(__APPLE__) && !defined(__Userspace__)
 			SCTP_SOCKET_UNLOCK(so, 0);
 #endif
-			SCTP_FUZZ_TRACE_MBUF("copyout-before", inp, control, m, cp_len);
-			SCTP_FUZZ_TRACE_READQ("copyout-before", inp, control, hold_rlock);
 			if (cp_len > 0)
 				error = uiomove(mtod(m, char *), (int)cp_len, uio);
-			SCTP_FUZZ_TRACE_READQ("copyout-after", inp, control, hold_rlock);
 #if defined(__APPLE__) && !defined(__Userspace__)
 			SCTP_SOCKET_LOCK(so, 0);
 #endif
@@ -7048,9 +6969,7 @@ sctp_sorecvmsg(struct socket *so,
 				goto release;
 			}
 #if !defined(__Userspace__)
-			SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 			hold_rlock = 1;
 #endif
 			if (cp_len == SCTP_BUF_LEN(m)) {
@@ -7085,10 +7004,7 @@ sctp_sorecvmsg(struct socket *so,
 					freed_so_far += (uint32_t)cp_len;
 					freed_so_far += MSIZE;
 					atomic_subtract_int(&control->length, (int)cp_len);
-					SCTP_FUZZ_TRACE_READQ("mbuf-free-before", inp, control, hold_rlock);
 					control->data = sctp_m_free(m);
-					SCTP_FUZZ_TRACE_SET_DATA(control->data);
-					SCTP_FUZZ_TRACE_READQ("mbuf-free-after", inp, control, hold_rlock);
 					m = control->data;
 					/* been through it all, must hold sb lock ok to null tail */
 					if (control->data == NULL) {
@@ -7164,12 +7080,8 @@ sctp_sorecvmsg(struct socket *so,
 				 */
 				rcvd_stcb = stcb;
 				if (hold_rlock) {
-					SCTP_FUZZ_TRACE_READQ("before-window-update-unlock", inp, control, hold_rlock);
-					SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 					hold_rlock = 0;
-					SCTP_FUZZ_TRACE_READQ("after-window-update-unlock", inp, control, hold_rlock);
 				}
 				sctp_user_rcvd(rcvd_stcb, &freed_so_far, 0, rwnd_req);
 				if (freecnt_applied) {
@@ -7194,21 +7106,15 @@ sctp_sorecvmsg(struct socket *so,
 					panic("control->data not null at read eor?");
 #else
 					SCTP_PRINTF("Strange, data left in the control buffer .. invariants would panic?\n");
-					SCTP_FUZZ_TRACE_READQ("mbuf-chain-free-before", inp, control, hold_rlock);
 					sctp_m_freem(control->data);
-					SCTP_FUZZ_TRACE_SET_DATA(NULL);
-					SCTP_FUZZ_TRACE_READQ("mbuf-chain-free-after", inp, control, hold_rlock);
 					control->data = NULL;
 #endif
 				}
 			done_with_control:
 				if (hold_rlock == 0) {
-					SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 					hold_rlock = 1;
 				}
-				SCTP_FUZZ_TRACE_READQ("queue-remove", inp, control, hold_rlock);
 			TAILQ_REMOVE(&inp->read_queue, control, next);
 				/* Add back any hidden data */
 				if (control->held_length) {
@@ -7229,7 +7135,6 @@ sctp_sorecvmsg(struct socket *so,
 					      control, so, control->on_strm_q);
 				}
 #endif
-				SCTP_FUZZ_TRACE_READQ("queue-free", inp, control, hold_rlock);
 			sctp_free_a_readq(stcb, control);
 				control = NULL;
 				if ((freed_so_far >= rwnd_req) &&
@@ -7297,9 +7202,7 @@ sctp_sorecvmsg(struct socket *so,
 
 			rcvd_stcb = stcb;
 			if (hold_rlock) {
-				SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 				hold_rlock = 0;
 			}
 			sctp_user_rcvd(rcvd_stcb, &freed_so_far, 0, rwnd_req);
@@ -7350,10 +7253,8 @@ sctp_sorecvmsg(struct socket *so,
 		}
 
 		if (hold_rlock == 1) {
-			SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 			SCTP_INP_READ_UNLOCK(inp);
 			hold_rlock = 0;
-			SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 		}
 		if (hold_sblock == 0) {
 			SOCKBUF_LOCK(&so->so_rcv);
@@ -7362,7 +7263,6 @@ sctp_sorecvmsg(struct socket *so,
 #if defined(__APPLE__) && !defined(__Userspace__)
 		sbunlock(&so->so_rcv, 1);
 #endif
-		SCTP_FUZZ_TRACE_HELD("before-unlocked-held-length-read", inp, control, held_length);
 		if (SCTP_SBAVAIL(&so->so_rcv) <= held_length) {
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 			error = sbwait(so, SO_RCV);
@@ -7421,7 +7321,6 @@ sctp_sorecvmsg(struct socket *so,
 			SOCKBUF_UNLOCK(&so->so_rcv);
 			hold_sblock = 0;
 		}
-		SCTP_FUZZ_TRACE_HELD("after-wait-before-control-length-read", inp, control, held_length);
 		if (control->length == 0) {
 			/* still nothing here */
 			if (control->end_added == 1) {
@@ -7439,7 +7338,6 @@ sctp_sorecvmsg(struct socket *so,
 				goto done_with_control;
 			}
 			if (SCTP_SBAVAIL(&so->so_rcv) > held_length) {
-				SCTP_FUZZ_TRACE_HELD("before-unlocked-held-length-write", inp, control, held_length);
 				control->held_length = SCTP_SBAVAIL(&so->so_rcv);
 				held_length = 0;
 			}
@@ -7448,9 +7346,7 @@ sctp_sorecvmsg(struct socket *so,
 			/* we must re-sync since data
 			 * is probably being added
 			 */
-			SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 			if ((control->length > 0) && (control->data == NULL)) {
 				/* big trouble.. we have the lock and its corrupt? */
 #ifdef INVARIANTS
@@ -7459,14 +7355,10 @@ sctp_sorecvmsg(struct socket *so,
 				out_flags |= MSG_EOR;
 				out_flags |= MSG_TRUNC;
 				control->length = 0;
-				SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 				goto done_with_control;
 			}
-			SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 			/* We will fall around to get more data */
 		}
 		goto get_more_data;
@@ -7480,9 +7372,7 @@ sctp_sorecvmsg(struct socket *so,
 		    (TAILQ_NEXT(control, next) == NULL)) {
 			/* Need to get rlock */
 			if (hold_rlock == 0) {
-				SCTP_FUZZ_TRACE_READQ("read-lock", inp, control, hold_rlock);
 		SCTP_INP_READ_LOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-lock-acquired", inp, control, hold_rlock);
 				hold_rlock = 1;
 			}
 		}
@@ -7530,10 +7420,7 @@ sctp_sorecvmsg(struct socket *so,
 	}
  release:
 	if (hold_rlock == 1) {
-		SCTP_FUZZ_TRACE_READQ("release-unlock", inp, control, hold_rlock);
-		SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 		hold_rlock = 0;
 	}
 #if defined(__Userspace__)
@@ -7581,10 +7468,7 @@ sctp_sorecvmsg(struct socket *so,
 		s_extra->serinfo_next_flags = SCTP_NO_NEXT_MSG;
 	}
 	if (hold_rlock == 1) {
-		SCTP_FUZZ_TRACE_READQ("final-unlock", inp, control, hold_rlock);
-		SCTP_FUZZ_TRACE_READQ("read-unlock", inp, control, hold_rlock);
 		SCTP_INP_READ_UNLOCK(inp);
-		SCTP_FUZZ_TRACE_READQ("read-unlock-released", inp, control, hold_rlock);
 	}
 	if (hold_sblock) {
 		SOCKBUF_UNLOCK(&so->so_rcv);

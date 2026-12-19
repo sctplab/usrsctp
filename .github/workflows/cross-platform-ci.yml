@@ -2,7 +2,7 @@ name: Cross-platform CI
 
 on:
   push:
-    branches: [master, ci/buildbot-github-actions-v2, github-actions, ci/buildbot-validation, ci/qnx-hosted-qemu]
+    branches: [master, ci/buildbot-github-actions-v2]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
             debian: true
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and verify Debian 14 (Forky)
         if: ${{ matrix.debian }}
         run: |
@@ -62,7 +62,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install macOS build dependencies
         run: brew install cmake autoconf automake libtool make
       - name: Autotools build
@@ -89,7 +89,7 @@ jobs:
             target: watchOS
             deployment: "6.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Configure Apple SDK build
         shell: bash
         run: |
@@ -110,7 +110,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test on QNX 8.0
         uses: big14way/setup-qnx@b0e7a08b64eb49509f5f0255f0de1f8833e2f43e
         with:
@@ -133,6 +133,7 @@ jobs:
             ./test_recv_callback_deadlock
             ./test_forward_tsn_callback_race
             ./test_partial_delivery_race 100 unordered
+            ./test_partial_delivery_race 100 blocking
             ./test_callback_reentrancy getsockopt
             ./test_callback_reentrancy get_events
             ./test_callback_reentrancy assoc_down
@@ -144,9 +145,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test on NetBSD on FreeBSD
-        uses: vmactions/freebsd-vm@v1
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
         with:
           release: "15"
           cpu: 2
@@ -163,9 +164,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test
-        uses: vmactions/netbsd-vm@v1
+        uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d
         with:
           release: "10"
           cpu: 2
@@ -184,9 +185,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test
-        uses: vmactions/openbsd-vm@v1
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
         with:
           release: "7.8"
           cpu: 2
@@ -207,9 +208,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test
-        uses: vmactions/dragonflybsd-vm@v1
+        uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2
         with:
           release: "6"
           cpu: 2
@@ -243,9 +244,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test on 32-bit Raspberry Pi OS
-        uses: pguyot/arm-runner-action@v2
+        uses: pguyot/arm-runner-action@e1773de1ed6eb61848f5693de824d836f0b0ea25
         with:
           base_image: raspios_lite:latest
           cpu: cortex-a7
@@ -263,7 +264,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test on OpenIndiana
         uses: vmactions/openindiana-vm@b0669479e0325a25198dc7ed2a4b6089e98f91b3
         with:
@@ -282,7 +283,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test on GNU Hurd
         uses: vmactions/hurd-vm@430b769cb10d4019d62abb78fa4c48d29ef51765
         with:
@@ -329,11 +330,11 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Configure MSVC x86
         if: ${{ !cancelled() }}
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x86
       - name: Build MSVC CMake x86
@@ -348,7 +349,7 @@ jobs:
 
       - name: Configure NMake x64
         if: ${{ !cancelled() }}
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x64
       - name: Build NMake x64
@@ -368,7 +369,7 @@ jobs:
 
       - name: Configure NMake x86
         if: ${{ !cancelled() }}
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x86
       - name: Clean NMake x64 outputs
@@ -401,7 +402,7 @@ jobs:
 
       - name: Setup MinGW toolchains
         if: ${{ !cancelled() }}
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
         with:
           msystem: MINGW64
           update: true
@@ -437,9 +438,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Test against remote SCTP lab services
-        uses: vmactions/freebsd-vm@v1
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
         env:
           SCTP_TEST_IPV4: ${{ vars.SCTP_TEST_IPV4 || '10.0.11.80' }}
           SCTP_TEST_IPV6: ${{ vars.SCTP_TEST_IPV6 || '2003:a:e03:d411::80' }}
@@ -480,7 +481,7 @@ jobs:
             done
 
   build:
-    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/ci/buildbot-validation' || github.ref == 'refs/heads/ci/buildbot-github-actions-v2' || github.ref == 'refs/heads/github-actions' }}
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/ci/buildbot-github-actions-v2' }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -565,7 +566,7 @@ jobs:
     timeout-minutes: 90
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       with:
         path: 'usrsctp_source'
 
@@ -647,7 +648,7 @@ jobs:
 
     - name: Upload CPP-Check report
       if: ${{ matrix.platform == 'ubuntu-latest' && matrix.config.name == 'Debug - IPv4 + IPv6 - invariants enabled' && !cancelled() && hashFiles('cppcheck-report.txt') != '' }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: cppcheck-report
         path: cppcheck-report.txt
@@ -736,6 +737,9 @@ jobs:
             "$test_bin" 2000 "$mode"
             echo "== END: $test_bin 2000 $mode =="
           done
+          echo "== START: $test_bin 100 blocking (timeout 60s) =="
+          timeout 60 "$test_bin" 100 blocking
+          echo "== END: $test_bin 100 blocking =="
 
           test_bin=$(find cmake_build -type f -name test_callback_reentrancy -print -quit)
           if [ -z "$test_bin" ]; then

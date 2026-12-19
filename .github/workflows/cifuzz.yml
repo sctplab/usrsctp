@@ -2,7 +2,7 @@ name: CIFuzz
 
 on:
   push:
-    branches: [master, github-actions, ci/buildbot-github-actions-v2 ]
+    branches: [master, ci/buildbot-github-actions-v2]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -17,6 +17,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  oss-fuzz-build:
+    name: Fuzz - OSS-Fuzz build configuration
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/buildbot-github-actions-v2') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out candidate source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Check out OSS-Fuzz build infrastructure
+        run: |
+          git clone --depth 1 https://github.com/google/oss-fuzz.git "$RUNNER_TEMP/oss-fuzz"
+          cp fuzzer/oss-fuzz-build.sh "$RUNNER_TEMP/oss-fuzz/projects/usrsctp/build.sh"
+      - name: Install OSS-Fuzz helper dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/oss-fuzz-venv"
+          . "$RUNNER_TEMP/oss-fuzz-venv/bin/activate"
+          python -m pip install --upgrade pip
+          python -m pip install -r "$RUNNER_TEMP/oss-fuzz/infra/ci/requirements.txt"
+      - name: Build OSS-Fuzz project image and candidate fuzzers
+        run: |
+          . "$RUNNER_TEMP/oss-fuzz-venv/bin/activate"
+          python "$RUNNER_TEMP/oss-fuzz/infra/helper.py" build_image usrsctp
+          python "$RUNNER_TEMP/oss-fuzz/infra/helper.py" build_fuzzers --sanitizer address usrsctp "$GITHUB_WORKSPACE"
+      - name: Validate OSS-Fuzz fuzzers
+        run: |
+          . "$RUNNER_TEMP/oss-fuzz-venv/bin/activate"
+          python "$RUNNER_TEMP/oss-fuzz/infra/helper.py" check_build --sanitizer address usrsctp
+
   continuous-fuzzing:
     name: Fuzz - PR source smoke run
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/ci/buildbot-github-actions-v2' }}
@@ -24,7 +52,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Check out candidate source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install --yes clang cmake ninja-build
       - name: Build candidate AddressSanitizer fuzzer
@@ -96,7 +124,7 @@ jobs:
           fi
       - name: Upload smoke crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: cifuzz-crashes
           path: |
@@ -114,7 +142,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Check out candidate source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install --yes clang cmake ninja-build
       - name: Build candidate AddressSanitizer fuzzer
@@ -183,7 +211,7 @@ jobs:
           run_audit listen ./build-fuzz/fuzzer/fuzzer_listen listen-audit-corpus
       - name: Upload full-audit crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: full-fuzz-audit-crashes
           path: |
@@ -207,7 +235,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out candidate source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install --yes clang cmake ninja-build
       - name: Configure AddressSanitizer regression build
@@ -225,6 +253,7 @@ jobs:
           set -euo pipefail
           ASAN_OPTIONS=abort_on_error=1 ./build-readq-asan/programs/test_partial_delivery_race 20000 ordered
           ASAN_OPTIONS=abort_on_error=1 ./build-readq-asan/programs/test_partial_delivery_race 20000 unordered
+          ASAN_OPTIONS=abort_on_error=1 timeout 60 ./build-readq-asan/programs/test_partial_delivery_race 100 blocking
 
   callback-deadlock-tsan:
     name: TSan receive callback deadlock regression
@@ -233,7 +262,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out candidate source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install --yes build-essential cmake ninja-build
       - name: Configure ThreadSanitizer regression build
