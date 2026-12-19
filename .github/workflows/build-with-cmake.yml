@@ -110,14 +110,18 @@ jobs:
           cmake --build "build-${{ matrix.sdk }}" --config Release --target usrsctp
 
   qnx:
-    # The setup action receives vendor credentials. Do not invoke it for
-    # pull requests, including same-repository PRs where secrets are available.
+    # The QNX setup requires the myQNX account credentials configured as
+    # repository or organization secrets; skip cleanly when they are unavailable.
     name: QNX 8.0 - GitHub-hosted QEMU
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test on QNX 8.0
+        if: ${{ env.MYQNX_USER != '' && env.MYQNX_PASSWORD != '' }}
+        env:
+          MYQNX_USER: ${{ secrets.MYQNX_USER }}
+          MYQNX_PASSWORD: ${{ secrets.MYQNX_PASSWORD }}
         uses: big14way/setup-qnx@b0e7a08b64eb49509f5f0255f0de1f8833e2f43e
         with:
           myqnx-user: ${{ secrets.MYQNX_USER }}
@@ -144,6 +148,12 @@ jobs:
             ./test_callback_reentrancy get_events
             ./test_callback_reentrancy assoc_down
             ./test_close_race 100 input
+      - name: Skip QNX build when myQNX credentials are unavailable
+        if: ${{ env.MYQNX_USER == '' || env.MYQNX_PASSWORD == '' }}
+        env:
+          MYQNX_USER: ${{ secrets.MYQNX_USER }}
+          MYQNX_PASSWORD: ${{ secrets.MYQNX_PASSWORD }}
+        run: echo "Skipping QNX build because MYQNX_USER and/or MYQNX_PASSWORD are not configured."
 
   freebsd:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
@@ -177,8 +187,12 @@ jobs:
           release: "10"
           cpu: 2
           cache-after-prepare: true
+          sync: scp
           prepare: |
-            /usr/sbin/pkg_add cmake gmake autoconf automake libtool
+            set -ex
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin${PATH:+:${PATH}}"
+            export PKG_PATH="https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q2/All/"
+            /usr/sbin/pkg_add -u cmake gmake autoconf automake libtool
           run: |
             set -eux
             ulimit -c unlimited

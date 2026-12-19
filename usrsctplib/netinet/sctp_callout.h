@@ -85,6 +85,10 @@ typedef struct sctp_callout sctp_os_timer_t;
 void sctp_os_timer_init(sctp_os_timer_t *tmr);
 /* Returns 1 if pending timer was rescheduled, 0 otherwise. */
 int sctp_os_timer_start(sctp_os_timer_t *, uint32_t, void (*)(void *), void *);
+#if defined(__Userspace__)
+/* Caller must hold SCTP_TIMERQ_LOCK(). */
+void sctp_os_timer_start_locked(sctp_os_timer_t *, uint32_t, void (*)(void *), void *);
+#endif
 /* Returns 1 if pending timer was stopped, 0 otherwise. */
 int sctp_os_timer_stop(sctp_os_timer_t *);
 void sctp_handle_tick(uint32_t);

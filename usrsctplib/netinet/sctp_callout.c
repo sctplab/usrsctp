@@ -99,6 +99,24 @@ sctp_os_timer_init(sctp_os_timer_t *c)
 	memset(c, 0, sizeof(*c));
 }
 
+/*
+ * The caller must hold SCTP_TIMERQ_LOCK(). This variant is used by
+ * sctp_timer_start() to make its pending check and queue insertion atomic.
+ */
+void
+sctp_os_timer_start_locked(sctp_os_timer_t *c, uint32_t to_ticks,
+                           void (*ftn) (void *), void *arg)
+{
+	if (to_ticks == 0)
+		to_ticks = 1;
+	c->c_arg = arg;
+	c->c_flags = (SCTP_CALLOUT_ACTIVE | SCTP_CALLOUT_PENDING);
+	c->c_func = ftn;
+	c->c_time = ticks + to_ticks;
+	TAILQ_INSERT_TAIL(&SCTP_BASE_INFO(callqueue), c, tqe);
+	SCTP_CALLOUT_TRACE("start-inserted", c, TAILQ_NEXT(c, tqe));
+}
+
 int
 sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
                     void *arg)
@@ -125,20 +143,7 @@ sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
 		 * below and we still hold the lock.
 		 */
 	}
-
-	/*
-	 * We could unlock/splx here and lock/spl at the TAILQ_INSERT_TAIL,
-	 * but there's no point since doing this setup doesn't take much time.
-	 */
-	if (to_ticks == 0)
-		to_ticks = 1;
-
-	c->c_arg = arg;
-	c->c_flags = (SCTP_CALLOUT_ACTIVE | SCTP_CALLOUT_PENDING);
-	c->c_func = ftn;
-	c->c_time = ticks + to_ticks;
-	TAILQ_INSERT_TAIL(&SCTP_BASE_INFO(callqueue), c, tqe);
-	SCTP_CALLOUT_TRACE("start-inserted", c, TAILQ_NEXT(c, tqe));
+	sctp_os_timer_start_locked(c, to_ticks, ftn, arg);
 	SCTP_TIMERQ_UNLOCK();
 	return (ret);
 }

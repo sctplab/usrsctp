@@ -68,7 +68,7 @@ jobs:
 
             cmake -S "$source_dir" -B "$build_dir" \
               -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_C_FLAGS="-g -Og" \
+              -DCMAKE_C_FLAGS="-g -O0" \
               -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
               -Dsctp_build_shared_lib=ON \
               -Dsctp_build_programs=OFF \
