@@ -103,6 +103,9 @@ jobs:
           cmake --build "build-${{ matrix.sdk }}" --config Release --target usrsctp
 
   qnx:
+    # The setup action receives vendor credentials. Do not invoke it for
+    # pull requests, including same-repository PRs where secrets are available.
+    if: ${{ github.event_name != 'pull_request' }}
     name: QNX 8.0 - GitHub-hosted QEMU
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -656,6 +659,23 @@ jobs:
         cmake -S usrsctp_source -B build-scan -DCMAKE_BUILD_TYPE=Debug \
           -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
         scan-build --status-bugs cmake --build build-scan --parallel 2
+
+    - name: Run address getter regression test
+      if: ${{ matrix.config.sctp_inet == 'ON' }}
+      shell: bash
+      timeout-minutes: 2
+      run: |
+        test_bin=$(find cmake_build -type f \\
+          \\( -name test_getaddrs -o -name test_getaddrs.exe \\) -print -quit)
+        if [ -z "$test_bin" ]; then
+          echo "Required test executable not found: test_getaddrs" >&2
+          exit 1
+        fi
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          powershell -NoProfile -ExecutionPolicy Bypass -File usrsctp_source/.github/scripts/run-with-timeout.ps1 -TimeoutSeconds 60 -Executable "$test_bin"
+        else
+          timeout 60 "$test_bin"
+        fi
 
     - name: Build, install and run smoke tests
       shell: bash

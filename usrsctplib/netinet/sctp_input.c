@@ -4148,6 +4148,7 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 {
 	uint32_t seq, tsn;
 	int number_entries, len;
+	uint16_t stream_list[SCTP_CHUNK_BUFFER_SIZE / sizeof(uint16_t)];
 	struct sctp_association *asoc = &stcb->asoc;
 
 	seq = ntohl(req->request_seq);
@@ -4157,19 +4158,11 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 		len = ntohs(req->ph.param_length);
 		number_entries = ((len - sizeof(struct sctp_stream_reset_out_request)) / sizeof(uint16_t));
 		/*
-		 * The request is packed, so copy its stream list to aligned
-		 * storage before passing it to the reset helper.
+		 * Reject a truncated parameter before reading its peer-controlled
+		 * stream list. The fixed local array is large enough for every
+		 * complete parameter copied by sctp_handle_stream_reset().
 		 */
-		uint16_t *stream_list = NULL;
-		if (number_entries > 0) {
-			SCTP_MALLOC(stream_list, uint16_t *,
-			            number_entries * sizeof(uint16_t), SCTP_M_STRESET);
-			if (stream_list == NULL) {
-				asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
-				sctp_add_stream_reset_result(chk, seq, asoc->last_reset_action[0]);
-				asoc->str_reset_seq_in++;
-				return;
-			}
+		if (!trunc && number_entries > 0) {
 			memcpy(stream_list, (uint8_t *)req + sizeof(*req),
 			       number_entries * sizeof(uint16_t));
 		}
@@ -4190,7 +4183,7 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
 		} else if (SCTP_TSN_GE(asoc->cumulative_tsn, tsn)) {
 			/* we can do it now */
-			sctp_reset_in_stream(stcb, number_entries, stream_list);
+			sctp_reset_in_stream(stcb, number_entries, number_entries > 0 ? stream_list : NULL);
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_PERFORMED;
 		} else {
 			/*
@@ -4207,9 +4200,6 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 				/* gak out of memory */
 				asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
 				sctp_add_stream_reset_result(chk, seq, asoc->last_reset_action[0]);
-				if (stream_list != NULL) {
-					SCTP_FREE(stream_list, SCTP_M_STRESET);
-				}
 				return;
 			}
 			liste->seq = seq;
@@ -4220,9 +4210,6 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_IN_PROGRESS;
 		}
 		sctp_add_stream_reset_result(chk, seq, asoc->last_reset_action[0]);
-		if (stream_list != NULL) {
-			SCTP_FREE(stream_list, SCTP_M_STRESET);
-		}
 		asoc->str_reset_seq_in++;
 	} else if ((asoc->str_reset_seq_in - 1) == seq) {
 		/*

@@ -44,7 +44,7 @@ jobs:
           set -euo pipefail
           mkdir -p socket-options-corpus
           cp -a fuzzer/CORPUS_SOCKET_OPTIONS/. socket-options-corpus/
-          export ASAN_OPTIONS=abort_on_error=1:detect_leaks=0
+          export ASAN_OPTIONS=abort_on_error=1
           if ./build-fuzz/fuzzer/fuzzer_socket_options -max_total_time=60 socket-options-corpus > socket-options-fuzz.log 2>&1; then
             echo "Socket-options smoke fuzzing completed successfully (60 seconds)."
           else
@@ -59,7 +59,7 @@ jobs:
           mkdir -p smoke-corpus
           cp -a fuzzer/CORPUS_CONNECT/. smoke-corpus/
           cp -a tests/fuzz-corpus/fuzzer_connect/. smoke-corpus/
-          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 \
+          if ASAN_OPTIONS=abort_on_error=1 \
             ./build-fuzz/fuzzer/fuzzer_connect_multi -max_total_time=120 smoke-corpus > fuzz-smoke.log 2>&1; then
             echo "Smoke fuzzing completed successfully (120 seconds)."
           else
@@ -74,7 +74,7 @@ jobs:
           set -euo pipefail
           mkdir -p fragment-corpus
           cp -a fuzzer/CORPUS_FRAGMENT/. fragment-corpus/
-          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-fuzz/fuzzer/fuzzer_fragment -max_total_time=60 -dict=fuzzer/fuzzer_fragment.dict fragment-corpus > fragment-fuzz.log 2>&1; then
+          if ASAN_OPTIONS=abort_on_error=1 ./build-fuzz/fuzzer/fuzzer_fragment -max_total_time=60 -dict=fuzzer/fuzzer_fragment.dict fragment-corpus > fragment-fuzz.log 2>&1; then
             echo "Fragment smoke fuzzing completed successfully (60 seconds)."
           else
             status=$?
@@ -87,7 +87,7 @@ jobs:
           set -euo pipefail
           mkdir -p listen-corpus
           cp -a fuzzer/CORPUS_LISTEN/. listen-corpus/
-          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-fuzz/fuzzer/fuzzer_listen -max_total_time=60 listen-corpus > listen-fuzz.log 2>&1; then
+          if ASAN_OPTIONS=abort_on_error=1 ./build-fuzz/fuzzer/fuzzer_listen -max_total_time=60 listen-corpus > listen-fuzz.log 2>&1; then
             echo "Listen smoke fuzzing completed successfully (60 seconds)."
           else
             status=$?
@@ -135,7 +135,7 @@ jobs:
           mkdir -p audit-corpus
           cp -a fuzzer/CORPUS_CONNECT/. audit-corpus/
           cp -a tests/fuzz-corpus/fuzzer_connect/. audit-corpus/
-          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 \
+          if ASAN_OPTIONS=abort_on_error=1 \
             ./build-fuzz/fuzzer/fuzzer_connect_multi -max_total_time=600 audit-corpus > fuzz-audit.log 2>&1; then
             echo "Full corpus audit completed successfully (600 seconds)."
           else
@@ -150,7 +150,7 @@ jobs:
           set -euo pipefail
           mkdir -p socket-options-audit-corpus
           cp -a fuzzer/CORPUS_SOCKET_OPTIONS/. socket-options-audit-corpus/
-          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-fuzz/fuzzer/fuzzer_socket_options -max_total_time=600 socket-options-audit-corpus > socket-options-audit.log 2>&1; then
+          if ASAN_OPTIONS=abort_on_error=1 ./build-fuzz/fuzzer/fuzzer_socket_options -max_total_time=600 socket-options-audit-corpus > socket-options-audit.log 2>&1; then
             echo "Socket-options corpus audit completed successfully (600 seconds)."
           else
             status=$?
@@ -170,7 +170,7 @@ jobs:
             binary="$2"
             corpus="$3"
             shift 3
-            if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 "$binary" -max_total_time=600 "$@" "$corpus" > "$name-audit.log" 2>&1; then
+            if ASAN_OPTIONS=abort_on_error=1 "$binary" -max_total_time=600 "$@" "$corpus" > "$name-audit.log" 2>&1; then
               echo "$name corpus audit completed successfully (600 seconds)."
             else
               status=$?
@@ -216,15 +216,15 @@ jobs:
         run: cmake --build build-readq-asan --target test_recv_callback_deadlock test_forward_tsn_callback_race test_partial_delivery_race test_callback_reentrancy --parallel 2
       - name: Run callback and FORWARD-TSN regressions under ASan
         run: |
-          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-readq-asan/programs/test_recv_callback_deadlock
-          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-readq-asan/programs/test_forward_tsn_callback_race
-          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-readq-asan/programs/test_callback_reentrancy assoc_down
+          ASAN_OPTIONS=abort_on_error=1 ./build-readq-asan/programs/test_recv_callback_deadlock
+          ASAN_OPTIONS=abort_on_error=1 ./build-readq-asan/programs/test_forward_tsn_callback_race
+          ASAN_OPTIONS=abort_on_error=1 ./build-readq-asan/programs/test_callback_reentrancy assoc_down
       - name: Run ordered and unordered partial-delivery races under ASan
         shell: bash
         run: |
           set -euo pipefail
-          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-readq-asan/programs/test_partial_delivery_race 20000 ordered
-          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-readq-asan/programs/test_partial_delivery_race 20000 unordered
+          ASAN_OPTIONS=abort_on_error=1 ./build-readq-asan/programs/test_partial_delivery_race 20000 ordered
+          ASAN_OPTIONS=abort_on_error=1 ./build-readq-asan/programs/test_partial_delivery_race 20000 unordered
 
   callback-deadlock-tsan:
     name: TSan receive callback deadlock regression

@@ -139,3 +139,7 @@ foreach (source_file ${check_programs})
 		)
 	endif()
 endforeach ()
+
+if (sctp_inet)
+	add_test(NAME test_getaddrs COMMAND test_getaddrs)
+endif ()

@@ -733,7 +733,7 @@ apply_option_more(struct socket *sock, struct fuzz_cursor *fc, sctp_assoc_t asso
 static int
 initialize_fuzzer(void)
 {
-	usrsctp_init(0, conn_output, NULL);
+	usrsctp_init_nothreads(0, conn_output, NULL);
 
 	usrsctp_enable_crc32c_offload();
 
@@ -938,7 +938,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t data_size)
 		n_pre = FUZZ_MAX_OPTIONS;
 	}
 
-	socket_client = usrsctp_socket(AF_CONN, SOCK_STREAM, IPPROTO_SCTP, NULL, NULL, 0, 0);
+	socket_client = usrsctp_socket(AF_CONN, SOCK_SEQPACKET, IPPROTO_SCTP, NULL, NULL, 0, 0);
 	FUZZER_ASSERT(socket_client != NULL);
 
 	usrsctp_set_non_blocking(socket_client, 1);
@@ -997,6 +997,19 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t data_size)
 	common_header = (struct sctp_common_header *)fuzz_cookie_ack;
 	common_header->verification_tag = assoc_vtag;
 	usrsctp_conninput((void *)1, fuzz_cookie_ack, 16, 0);
+
+	/* Do not fuzz option paths unless the fixed transcript established. */
+	{
+		struct sctp_status status;
+		socklen_t status_len = sizeof(status);
+
+		memset(&status, 0, sizeof(status));
+		status.sstat_assoc_id = SCTP_CURRENT_ASSOC;
+		result = usrsctp_getsockopt(socket_client, IPPROTO_SCTP,
+		                            SCTP_STATUS, &status, &status_len);
+		FUZZER_ASSERT(result == 0);
+		FUZZER_ASSERT(status.sstat_state == SCTP_ESTABLISHED);
+	}
 
 	/* timer phase 1: drive T3/heartbeat/sack timers deterministically */
 	if (flags & FUZZ_O_TIMER_TICKS) {

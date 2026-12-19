@@ -36,7 +36,4 @@ if get_option('sctp_inet')
     programs += {'test_getaddrs': files('test_getaddrs.c')}
 endif
 
-if not get_option('sctp_inet')
-    programs.pop('test_getaddrs')
-endif
 

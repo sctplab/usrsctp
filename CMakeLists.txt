@@ -318,6 +318,7 @@ message(STATUS "Compiler flags (CMAKE_C_FLAGS): ${CMAKE_C_FLAGS}")
 add_subdirectory(usrsctplib)
 
 if (sctp_build_programs)
+	enable_testing()
 	add_subdirectory(programs)
 endif ()
 

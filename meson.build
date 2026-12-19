@@ -1,6 +1,6 @@
 # Project definition
 project('usrsctplib', 'c',
-    version: '0.9.5.0',
+    version: '0.9.6.0',
     default_options: [
         'c_std=c99',
         'warning_level=2',
@@ -225,11 +225,14 @@ if get_option('sctp_build_programs')
 
     # Build executables
     foreach name, sources : programs
-        executable(
+        program = executable(
             name,
             programs_helper_sources + sources,
             dependencies: dependencies,
             link_with: usrsctp,
             include_directories: include_dirs)
+        if name == 'test_getaddrs'
+            test('test_getaddrs', program)
+        endif
     endforeach
 endif
