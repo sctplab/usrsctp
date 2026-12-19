@@ -35,4 +35,7 @@ endif
 SUBDIRS = usrsctplib $(MAYBEPROGRAMS)
 EXTRA_DIST = bootstrap Makefile.nmake
 ACLOCAL_AMFLAGS = -I m4
-# pkgconfig_DATA = usrsctp.pc
+pkgconfigdir = $(libdir)/pkgconfig
+if INSTALL_PKGCONFIG
+pkgconfig_DATA = usrsctp.pc
+endif

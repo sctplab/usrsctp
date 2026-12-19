@@ -1,0 +1,407 @@
+name: Cross-platform CI
+
+on:
+  push:
+    branches: [master, ci/buildbot-github-actions-v2]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-platform-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: Linux - Ubuntu 24.04 and Debian 14 (Forky)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distribution: Ubuntu 24.04
+            debian: false
+          - distribution: Debian 14 (Forky)
+            debian: true
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify Debian 14 (Forky)
+        if: ${{ matrix.debian }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake autoconf automake libtool pkg-config
+            ./bootstrap
+            ./configure --prefix=/usr/local --enable-pkg-config
+            make -j2
+            make install
+            pkg-config --exists usrsctp
+            pkg-config --modversion usrsctp
+            pkg-config --cflags usrsctp
+            pkg-config --libs usrsctp
+            sh .github/scripts/build-unix.sh make
+          '
+      - name: Install Ubuntu build and analysis dependencies
+        if: ${{ !matrix.debian }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake autoconf automake libtool pkg-config cppcheck clang-tools
+      - name: Build with Autotools and six CMake feature configurations
+        if: ${{ !matrix.debian }}
+        run: sh .github/scripts/build-unix.sh make
+      - name: CPP-Check
+        if: ${{ success() && !matrix.debian }}
+        run: |
+          if [ ! -f build-cmake-ON-ON-ON/compile_commands.json ]; then
+            echo "::error::CPP-Check cannot run because the full-feature CMake configuration did not produce a compile database."
+            exit 1
+          fi
+          queue_header=$(find /usr/include -path '*/sys/queue.h' -print -quit)
+          time_header=$(find /usr/include -path '*/sys/time.h' -print -quit)
+          inet_header=$(find /usr/include -path '*/netinet/in.h' -print -quit)
+          if [ -z "$queue_header" ] || [ -z "$time_header" ] || [ -z "$inet_header" ]; then
+            echo "::error::Could not locate required Linux system headers for CPP-Check."
+            exit 1
+          fi
+          cppcheck_status=0
+          cppcheck --enable=warning,performance,portability --inline-suppr \
+            --platform=unix64 --error-exitcode=0 --suppress=missingIncludeSystem \
+            --include="$queue_header" --include="$time_header" --include="$inet_header" \
+            -I. -Iusrsctplib -Iusrsctplib/netinet -Iusrsctplib/netinet6 -Iusrsctplib/user_include -Iprograms \
+            -D__Userspace__ -D__linux__ -D_GNU_SOURCE -D__USE_MISC -DIP_PKTINFO=1 \
+            --project=build-cmake-ON-ON-ON/compile_commands.json \
+            --output-file=cppcheck-report.txt || cppcheck_status=$?
+          errors=$(grep -c ': error:' cppcheck-report.txt || true)
+          warnings=$(grep -c ': warning:' cppcheck-report.txt || true)
+          {
+            echo "### CPP-Check"
+            echo "- Errors reported: $errors"
+            echo "- Warnings reported: $warnings"
+            echo "- Exit status: $cppcheck_status"
+            echo "- Full report is attached as an artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$errors" -gt 0 ]; then
+            echo "::error::CPP-Check reported $errors errors."
+            exit 1
+          fi
+          exit 0
+      - name: Upload CPP-Check report
+        if: ${{ !cancelled() && hashFiles('cppcheck-report.txt') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cppcheck-report
+          path: cppcheck-report.txt
+          if-no-files-found: error
+      - name: Clang scan-build
+        if: ${{ !cancelled() && !matrix.debian }}
+        run: |
+          cmake -S . -B build-scan -DCMAKE_BUILD_TYPE=Debug \
+            -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          scan-build --status-bugs cmake --build build-scan --parallel 2
+
+  macos:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: macOS - Autotools and CMake feature matrix
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install macOS build dependencies
+        run: brew install cmake autoconf automake libtool make
+      - name: Autotools and six CMake configurations
+        run: sh .github/scripts/build-unix.sh gmake
+
+  freebsd:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: FreeBSD - Autotools and CMake feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test on NetBSD on FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15"
+          cpu: 2
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y cmake gmake autoconf automake libtool pkgconf gdb
+          run: |
+            set -eux
+            sh .github/scripts/build-unix.sh gmake
+
+  netbsd:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: NetBSD - Autotools and CMake feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        uses: vmactions/netbsd-vm@v1
+        with:
+          release: "10"
+          cpu: 2
+          cache-after-prepare: true
+          prepare: |
+            /usr/sbin/pkg_add cmake gmake autoconf automake libtool
+          run: |
+            set -eux
+            ulimit -c unlimited
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/build-unix.sh gmake
+            find . -name 'core' -o -name 'core.*'
+
+  openbsd:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: OpenBSD - Autotools and CMake feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        uses: vmactions/openbsd-vm@v1
+        with:
+          release: "7.8"
+          cpu: 2
+          cache-after-prepare: true
+          prepare: |
+            pkg_add cmake gmake autoconf%2.72 automake%1.18 libtool
+          run: |
+            set -eux
+            export AUTOCONF_VERSION=2.72
+            export AUTOMAKE_VERSION=1.18
+            ulimit -c unlimited
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/build-unix.sh gmake
+            find . -name 'core' -o -name 'core.*'
+
+  dragonflybsd:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: DragonFlyBSD - Autotools and CMake feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        uses: vmactions/dragonflybsd-vm@v1
+        with:
+          release: "6"
+          cpu: 2
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y cmake gmake autoconf automake libtool pkgconf gdb
+          run: |
+            set -eux
+            ulimit -c unlimited
+            sysctl kern.corefile="$PWD/core.%N.%P" || true
+            collect_core() {
+              status=$?
+              trap - EXIT
+              if [ "$status" -ne 0 ]; then
+                echo "DragonFlyBSD test failed; collecting core dumps and thread backtraces"
+                sysctl kern.corefile || true
+                find . -type f \( -name core -o -name 'core.*' -o -name '*.core' \) -print
+                for core in $(find . -type f \( -name core -o -name 'core.*' -o -name '*.core' \)); do
+                  echo "===== GDB backtrace: $core ====="
+                  gdb -batch "$PWD/build-cmake-ON-ON-ON/programs/test_close_race" -c "$core" -ex 'set pagination off' -ex 'info threads' -ex 'thread apply all bt full' || true
+                done
+              fi
+              exit "$status"
+            }
+            trap collect_core EXIT
+            sh .github/scripts/build-unix.sh gmake
+
+  raspbian-arm:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: Raspberry Pi OS - ARMv7 (QEMU)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test on 32-bit Raspberry Pi OS
+        uses: pguyot/arm-runner-action@v2
+        with:
+          base_image: raspios_lite:latest
+          cpu: cortex-a7
+          cpu_info: cpuinfo/raspberrypi_3b
+          optimize_image: false
+          commands: |
+            set -eux
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake autoconf automake libtool pkg-config
+            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/build-unix.sh make
+
+  windows:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: Windows - MSVC, NMake and MinGW (x86/x64)
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure MSVC x64
+        if: ${{ !cancelled() }}
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build MSVC CMake x64
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cmake -S . -B build-msvc-x64 -A x64 -DCMAKE_BUILD_TYPE=Debug \
+            -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          cmake --build build-msvc-x64 --config Debug --parallel 2
+          ./build-msvc-x64/programs/Debug/ekr_loop.exe
+          ./build-msvc-x64/programs/Debug/ekr_loop_upcall.exe
+
+      - name: Configure MSVC x86
+        if: ${{ !cancelled() }}
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+      - name: Build MSVC CMake x86
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cmake -S . -B build-msvc-x86 -A Win32 -DCMAKE_BUILD_TYPE=Debug \
+            -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          cmake --build build-msvc-x86 --config Debug --parallel 2
+          ./build-msvc-x86/programs/Debug/ekr_loop.exe
+          ./build-msvc-x86/programs/Debug/ekr_loop_upcall.exe
+
+      - name: Configure NMake x64
+        if: ${{ !cancelled() }}
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build NMake x64
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Push-Location usrsctplib
+          nmake /f Makefile.nmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location programs
+          nmake /f Makefile.nmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          & .\programs\ekr_loop.exe
+          & .\programs\ekr_loop_upcall.exe
+
+      - name: Configure NMake x86
+        if: ${{ !cancelled() }}
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+      - name: Clean NMake x64 outputs
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Push-Location usrsctplib
+          nmake /f Makefile.nmake clean
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location programs
+          nmake /f Makefile.nmake clean
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Get-ChildItem -Path usrsctplib,programs -Recurse -Include *.obj,*.lib,*.exe -File | Remove-Item -Force
+      - name: Build NMake x86
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Push-Location usrsctplib
+          nmake /f Makefile.nmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location programs
+          nmake /f Makefile.nmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          & .\programs\ekr_loop.exe
+          & .\programs\ekr_loop_upcall.exe
+
+      - name: Setup MinGW toolchains
+        if: ${{ !cancelled() }}
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-i686-gcc mingw-w64-i686-cmake ninja
+      - name: Build MinGW CMake x64
+        if: ${{ !cancelled() }}
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build-mingw-x64 -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          cmake --build build-mingw-x64 --parallel 2
+          ./build-mingw-x64/programs/ekr_loop.exe
+          ./build-mingw-x64/programs/ekr_loop_upcall.exe
+
+      - name: Build MinGW CMake x86
+        if: ${{ !cancelled() }}
+        shell: msys2 {0}
+        run: |
+          export PATH="/mingw32/bin:/mingw64/bin:/usr/bin:$PATH"
+          cmake -S . -B build-mingw-x86 -G Ninja \
+            -DCMAKE_C_COMPILER=/mingw32/bin/gcc.exe \
+            -DCMAKE_AR=/mingw32/bin/ar.exe \
+            -DCMAKE_RANLIB=/mingw32/bin/ranlib.exe \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          cmake --build build-mingw-x86 --parallel 2
+          ./build-mingw-x86/programs/ekr_loop.exe
+          ./build-mingw-x86/programs/ekr_loop_upcall.exe
+
+  remote-lab-tests:
+    name: FreeBSD - Remote test services (opt-in)
+    if: vars.SCTP_LAB_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test against remote SCTP lab services
+        uses: vmactions/freebsd-vm@v1
+        env:
+          SCTP_TEST_IPV4: ${{ vars.SCTP_TEST_IPV4 || '10.0.11.80' }}
+          SCTP_TEST_IPV6: ${{ vars.SCTP_TEST_IPV6 || '2003:a:e03:d411::80' }}
+          SCTP_TEST_UDP_PORT: ${{ vars.SCTP_TEST_UDP_PORT || '9899' }}
+          SCTP_TEST_SCTP_PORT: ${{ vars.SCTP_TEST_SCTP_PORT || '80' }}
+        with:
+          release: "15"
+          cpu: 2
+          envs: SCTP_TEST_IPV4 SCTP_TEST_IPV6 SCTP_TEST_UDP_PORT SCTP_TEST_SCTP_PORT
+          prepare: |
+            pkg install -y cmake gmake autoconf automake libtool pkgconf
+          run: |
+            set -eux
+            sh .github/scripts/build-unix.sh gmake
+            cd build-cmake-ON-ON-ON
+            timeout 600 ./programs/st_client 0.0.0.0 9901 "$SCTP_TEST_IPV4" "$SCTP_TEST_UDP_PORT" "$SCTP_TEST_SCTP_PORT"
+            run_http() {
+              client="$1"
+              host="$2"
+              remote_sctp_port="$3"
+              remote_udp_port="$4"
+              expected="$5"
+              rc=0
+              timeout 90 "./programs/$client" "$host" "$remote_sctp_port" 0 "$SCTP_TEST_UDP_PORT" "$remote_udp_port" / || rc=$?
+              if [ "$expected" = success ]; then
+                test "$rc" -eq 0
+              else
+                test "$rc" -eq 60 -o "$rc" -eq 61
+              fi
+            }
+            for client in http_client http_client_upcall; do
+              run_http "$client" "$SCTP_TEST_IPV4" "$SCTP_TEST_SCTP_PORT" "$SCTP_TEST_UDP_PORT" success
+              run_http "$client" "$SCTP_TEST_IPV4" "$((SCTP_TEST_SCTP_PORT + 1))" "$SCTP_TEST_UDP_PORT" failure
+              run_http "$client" "$SCTP_TEST_IPV4" "$SCTP_TEST_SCTP_PORT" "$((SCTP_TEST_UDP_PORT + 1))" failure
+              run_http "$client" "$SCTP_TEST_IPV6" "$SCTP_TEST_SCTP_PORT" "$SCTP_TEST_UDP_PORT" success
+              run_http "$client" "$SCTP_TEST_IPV6" "$((SCTP_TEST_SCTP_PORT + 1))" "$SCTP_TEST_UDP_PORT" failure
+              run_http "$client" "$SCTP_TEST_IPV6" "$SCTP_TEST_SCTP_PORT" "$((SCTP_TEST_UDP_PORT + 1))" failure
+            done

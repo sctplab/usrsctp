@@ -1,57 +1,190 @@
-name: Build with CMake
+name: CMake - Cross-platform feature matrix
 
 on:
   push:
-    branches: [ master, github-actions ]
+    branches: [ master, github-actions, ci/buildbot-validation ]
   pull_request:
     branches: [ master ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/ci/buildbot-validation' }}
     strategy:
+      fail-fast: false
+      max-parallel: 4
       matrix:
         platform: [ubuntu-latest, macos-latest, windows-latest]
-        cmake_build_type: [Debug, RelWithDebInfo]
-        sctp_invariants: [ON, OFF]
-        sctp_inet6: [ON, OFF]
-        sctp_inet: [ON, OFF]
-        sctp_debug: [ON, OFF]
+        config:
+          - cmake_build_type: Debug
+            name: "Debug - IPv4 + IPv6 - invariants enabled"
+            sctp_debug: ON
+            sctp_invariants: ON
+            sctp_inet6: ON
+            sctp_inet: ON
+          - cmake_build_type: Debug
+            name: "Debug - IPv4 + IPv6 - standard"
+            sctp_debug: ON
+            sctp_invariants: OFF
+            sctp_inet6: ON
+            sctp_inet: ON
+          - cmake_build_type: Debug
+            name: "Debug - IPv4 only - invariants enabled"
+            sctp_debug: ON
+            sctp_invariants: ON
+            sctp_inet6: OFF
+            sctp_inet: ON
+          - cmake_build_type: Debug
+            name: "Debug - IPv4 only - standard"
+            sctp_debug: ON
+            sctp_invariants: OFF
+            sctp_inet6: OFF
+            sctp_inet: ON
+          - cmake_build_type: Debug
+            name: "Debug - IPv6 only - invariants enabled"
+            sctp_debug: ON
+            sctp_invariants: ON
+            sctp_inet6: ON
+            sctp_inet: OFF
+          - cmake_build_type: Debug
+            name: "Debug - IPv6 only - standard"
+            sctp_debug: ON
+            sctp_invariants: OFF
+            sctp_inet6: ON
+            sctp_inet: OFF
+          - cmake_build_type: RelWithDebInfo
+            name: "RelWithDebInfo - IPv4 + IPv6 - invariants enabled"
+            sctp_debug: OFF
+            sctp_invariants: ON
+            sctp_inet6: ON
+            sctp_inet: ON
+          - cmake_build_type: RelWithDebInfo
+            name: "RelWithDebInfo - IPv4 + IPv6 - standard"
+            sctp_debug: OFF
+            sctp_invariants: OFF
+            sctp_inet6: ON
+            sctp_inet: ON
+          - cmake_build_type: RelWithDebInfo
+            name: "RelWithDebInfo - IPv4 only - invariants enabled"
+            sctp_debug: OFF
+            sctp_invariants: ON
+            sctp_inet6: OFF
+            sctp_inet: ON
+          - cmake_build_type: RelWithDebInfo
+            name: "RelWithDebInfo - IPv4 only - standard"
+            sctp_debug: OFF
+            sctp_invariants: OFF
+            sctp_inet6: OFF
+            sctp_inet: ON
+          - cmake_build_type: RelWithDebInfo
+            name: "RelWithDebInfo - IPv6 only - invariants enabled"
+            sctp_debug: OFF
+            sctp_invariants: ON
+            sctp_inet6: ON
+            sctp_inet: OFF
+          - cmake_build_type: RelWithDebInfo
+            name: "RelWithDebInfo - IPv6 only - standard"
+            sctp_debug: OFF
+            sctp_invariants: OFF
+            sctp_inet6: ON
+            sctp_inet: OFF
 
+    name: ${{ matrix.platform }} - ${{ matrix.config.name }}
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 90
 
     steps:
     - uses: actions/checkout@v4
       with:
         path: 'usrsctp_source'
 
-    - name: Prepare dirs
+    - name: Install Ninja (macOS)
+      if: ${{ matrix.platform == 'macos-latest' }}
+      run: brew install ninja
+
+    - name: Prepare build and install directories
       shell: bash
       run: |
         mkdir -p cmake_build
         mkdir -p cmake_install
-        
-    - name: Generate CMake project
+
+    - name: Configure CMake
       shell: bash
       run: |
         cd cmake_build
-        cmake -DCMAKE_BUILD_TYPE=${{ matrix.cmake_build_type }} \
+        generator_args=()
+        if [ "$RUNNER_OS" = "macOS" ]; then
+          generator_args=(-G Ninja)
+        fi
+        cmake "${generator_args[@]}" -DCMAKE_BUILD_TYPE=${{ matrix.config.cmake_build_type }} \
               -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
               -DCMAKE_VERBOSE_MAKEFILE:BOOL=ON \
-              -Dsctp_debug=${{ matrix.sctp_debug }} \
-              -Dsctp_invariants=${{ matrix.sctp_invariants }} \
-              -Dsctp_inet6=${{ matrix.sctp_inet6 }} \
-              -Dsctp_inet=${{ matrix.sctp_inet }} \
+              -Dsctp_debug=${{ matrix.config.sctp_debug }} \
+              -Dsctp_invariants=${{ matrix.config.sctp_invariants }} \
+              -Dsctp_inet6=${{ matrix.config.sctp_inet6 }} \
+              -Dsctp_inet=${{ matrix.config.sctp_inet }} \
               -Dsctp_build_programs=ON \
               -Dsctp_build_fuzzer=OFF \
               -DCMAKE_INSTALL_PREFIX=${GITHUB_WORKSPACE}/cmake_install \
               ${GITHUB_WORKSPACE}/usrsctp_source
-        
-    - name: Build and install project
+
+    - name: Build, install and run smoke tests
       shell: bash
+      timeout-minutes: 30
       run: |
         cmake --build cmake_build \
               --parallel 2 \
-              --config ${{ matrix.cmake_build_type }} \
+              --config ${{ matrix.config.cmake_build_type }} \
               --target install \
               --clean-first
+
+        for test in ekr_loop ekr_loop_upcall; do
+          test_bin=$(find cmake_build -type f \
+            \( -name "$test" -o -name "$test.exe" \) -print -quit)
+          if [ -z "$test_bin" ]; then
+            echo "Required test executable not found: $test" >&2
+            exit 1
+          fi
+          echo "== START: $test_bin (timeout 300s) =="
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell -NoProfile -ExecutionPolicy Bypass -File usrsctp_source/.github/scripts/run-with-timeout.ps1 -TimeoutSeconds 300 -Executable "$test_bin"
+          else
+            "$test_bin"
+          fi
+          echo "== END: $test_bin =="
+        done
+
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          test_bin=$(find cmake_build -type f -name test_partial_delivery_race -print -quit)
+          if [ -z "$test_bin" ]; then
+            echo "Required test executable not found: test_partial_delivery_race" >&2
+            exit 1
+          fi
+          for mode in ordered unordered; do
+            echo "== START: $test_bin 2000 $mode =="
+            "$test_bin" 2000 "$mode"
+            echo "== END: $test_bin 2000 $mode =="
+          done
+
+          test_bin=$(find cmake_build -type f -name test_callback_reentrancy -print -quit)
+          if [ -z "$test_bin" ]; then
+            echo "Required test executable not found: test_callback_reentrancy" >&2
+            exit 1
+          fi
+          callback_test_failed=0
+          for api in getsockopt get_events; do
+            echo "== START: $test_bin $api (timeout 60s) =="
+            if python3 -c 'import subprocess,sys; subprocess.run([sys.argv[1], sys.argv[2]], timeout=60, check=True)' "$test_bin" "$api"; then
+              echo "== END: $test_bin $api (passed) =="
+            else
+              echo "== END: $test_bin $api (failed) =="
+              callback_test_failed=1
+            fi
+          done
+          if [ "$callback_test_failed" -ne 0 ]; then
+            exit 1
+          fi
+        fi

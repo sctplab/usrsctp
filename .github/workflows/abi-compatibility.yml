@@ -1,0 +1,144 @@
+name: ABI compatibility - baseline comparison
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master, ci/buildbot-github-actions-v2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: abi-compatibility-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  abi-compatibility:
+    name: Linux x86_64 - ABI compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    env:
+      BASELINE_REF: 0.9.5.0
+
+    steps:
+      - name: Check out baseline release (0.9.5.0)
+        uses: actions/checkout@v4
+        with:
+          repository: sctplab/usrsctp
+          ref: ${{ env.BASELINE_REF }}
+          path: source-old
+          fetch-depth: 1
+
+      - name: Check out candidate revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: source-new
+          fetch-depth: 1
+
+      - name: Install ABI comparison tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            build-essential cmake abi-dumper abi-compliance-checker
+
+      - name: Record baseline and candidate revisions
+        shell: bash
+        run: |
+          old_sha="$(git -C source-old rev-parse HEAD)"
+          new_sha="$(git -C source-new rev-parse HEAD)"
+          {
+            echo "## ABI compatibility"
+            echo
+            echo "- Baseline: ${BASELINE_REF} (${old_sha})"
+            echo "- Candidate: ${new_sha}"
+            echo "- Platform: Ubuntu 24.04, x86_64, GCC"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build baseline and candidate libraries
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          build_one() {
+            local source_dir="$1"
+            local build_dir="$2"
+
+            cmake -S "$source_dir" -B "$build_dir" \
+              -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_C_FLAGS="-g -Og" \
+              -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+              -Dsctp_build_shared_lib=ON \
+              -Dsctp_build_programs=OFF \
+              -Dsctp_build_fuzzer=OFF \
+              -Dsctp_werror=OFF
+
+            cmake --build "$build_dir" --parallel "$(nproc)"
+          }
+
+          build_one source-old build-old
+          build_one source-new build-new
+
+      - name: Generate ABI comparison data
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p abi-results/public-old abi-results/public-new
+
+          cp source-old/usrsctplib/usrsctp.h abi-results/public-old/
+          cp source-new/usrsctplib/usrsctp.h abi-results/public-new/
+
+          find_shared_library() {
+            find "$1" -type f -name 'libusrsctp.so*' -print -quit
+          }
+
+          old_lib="$(find_shared_library build-old)"
+          new_lib="$(find_shared_library build-new)"
+          test -n "$old_lib"
+          test -n "$new_lib"
+
+          abi-dumper "$old_lib" \
+            -o abi-results/usrsctp-old.dump \
+            -lver "$BASELINE_REF" \
+            -public-headers abi-results/public-old
+
+          abi-dumper "$new_lib" \
+            -o abi-results/usrsctp-new.dump \
+            -lver "candidate-${GITHUB_SHA::12}" \
+            -public-headers abi-results/public-new
+
+      - name: Compare public ABI
+        shell: bash
+        run: |
+          set +e
+          abi-compliance-checker \
+            -l usrsctp \
+            -old abi-results/usrsctp-old.dump \
+            -new abi-results/usrsctp-new.dump \
+            2>&1 | tee abi-results/comparison.log
+          result=${PIPESTATUS[0]}
+
+          report="$(find compat_reports -type f -name 'compat_report.html' -print -quit 2>/dev/null)"
+          if [ -n "$report" ]; then
+            cp "$report" abi-results/compat_report.html
+          fi
+
+          if [ "$result" -ne 0 ]; then
+            echo "ABI compatibility check failed (exit code $result)." >> "$GITHUB_STEP_SUMMARY"
+            exit "$result"
+          fi
+
+          echo "ABI compatibility check passed." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ABI comparison report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: usrsctp-abi-report
+          path: |
+            abi-results/
+            compat_reports/
+          if-no-files-found: warn
+          retention-days: 90

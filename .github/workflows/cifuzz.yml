@@ -1,29 +1,140 @@
-name: CIFuzz
-on: 
+name: Fuzzing - Continuous and scheduled checks
+
+on:
   push:
-    branches: [ master, github-actions ]
+    branches: [master, github-actions, ci/buildbot-github-actions-v2 ]
   pull_request:
-    branches: [ master ]
-    
+    branches: [master]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  Fuzzing:
-    runs-on: ubuntu-latest
+  continuous-fuzzing:
+    name: Fuzz - PR source smoke run
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/ci/buildbot-github-actions-v2' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-    - name: Build Fuzzers
-      id: build
-      uses: google/oss-fuzz/infra/cifuzz/actions/build_fuzzers@master
-      with:
-        oss-fuzz-project-name: 'usrsctp'
-        dry-run: false
-    - name: Run Fuzzers
-      uses: google/oss-fuzz/infra/cifuzz/actions/run_fuzzers@master
-      with:
-        oss-fuzz-project-name: 'usrsctp'
-        fuzz-seconds: 600
-        dry-run: false
-    - name: Upload Crash
-      uses: actions/upload-artifact@v4
-      if: failure() && steps.build.outcome == 'success'
-      with:
-        name: artifacts
-        path: ./out/artifacts
+      - name: Check out candidate source
+        uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install --yes clang cmake ninja-build
+      - name: Build candidate AddressSanitizer fuzzer
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -Dsctp_build_programs=0 \
+            -Dsctp_build_fuzzer=1 \
+            -Dsctp_sanitizer_address=1 \
+            -Dsctp_invariants=1 \
+            -Dsctp_debug=1 \
+            -Dsctp_werror=0
+          cmake --build build-fuzz --target fuzzer_connect_multi --parallel 2
+      - name: Run candidate source smoke fuzzing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p smoke-corpus
+          cp -a fuzzer/CORPUS_CONNECT/. smoke-corpus/
+          cp -a tests/fuzz-corpus/fuzzer_connect/. smoke-corpus/
+          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 \
+            ./build-fuzz/fuzzer/fuzzer_connect_multi -max_total_time=120 smoke-corpus > fuzz-smoke.log 2>&1; then
+            echo "Smoke fuzzing completed successfully (120 seconds)."
+          else
+            status=$?
+            echo "Smoke fuzzing failed; last 100 log lines:"
+            tail -n 100 fuzz-smoke.log
+            exit "$status"
+          fi
+      - name: Upload smoke crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cifuzz-crashes
+          path: |
+            smoke-corpus/
+            fuzz-smoke.log
+            crash-*
+            oom-*
+            timeout-*
+          if-no-files-found: ignore
+
+  partial-delivery-race-asan:
+    name: Fuzz - ASan partial-delivery concurrency regression
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/buildbot-github-actions-v2') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out candidate source
+        uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install --yes clang cmake ninja-build
+      - name: Configure AddressSanitizer regression build
+        run: cmake -S . -B build-readq-asan -G Ninja -DCMAKE_C_COMPILER=clang -Dsctp_build_programs=1 -Dsctp_build_fuzzer=0 -Dsctp_sanitizer_address=1 -Dsctp_invariants=1 -Dsctp_debug=1 -Dsctp_werror=0
+      - name: Build partial-delivery race regression
+        run: cmake --build build-readq-asan --target test_partial_delivery_race --parallel 2
+      - name: Run ordered and unordered partial-delivery races under ASan
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-readq-asan/programs/test_partial_delivery_race 20000 ordered
+          ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 ./build-readq-asan/programs/test_partial_delivery_race 20000 unordered
+
+  full-fuzz-audit:
+    name: Fuzz - Full committed corpus audit on PR source
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/ci/buildbot-github-actions-v2') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out candidate source
+        uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install --yes clang cmake ninja-build
+      - name: Build candidate AddressSanitizer fuzzer
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -Dsctp_build_programs=0 \
+            -Dsctp_build_fuzzer=1 \
+            -Dsctp_sanitizer_address=1 \
+            -Dsctp_invariants=1 \
+            -Dsctp_debug=1 \
+            -Dsctp_werror=0
+          cmake --build build-fuzz --target fuzzer_connect_multi --parallel 2
+      - name: Audit committed source corpora
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit-corpus
+          cp -a fuzzer/CORPUS_CONNECT/. audit-corpus/
+          cp -a tests/fuzz-corpus/fuzzer_connect/. audit-corpus/
+          if ASAN_OPTIONS=abort_on_error=1:detect_leaks=0 \
+            ./build-fuzz/fuzzer/fuzzer_connect_multi -max_total_time=600 audit-corpus > fuzz-audit.log 2>&1; then
+            echo "Full corpus audit completed successfully (600 seconds)."
+          else
+            status=$?
+            echo "Full corpus audit failed; last 100 log lines:"
+            tail -n 100 fuzz-audit.log
+            exit "$status"
+          fi
+      - name: Upload full-audit crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-fuzz-audit-crashes
+          path: |
+            audit-corpus/
+            fuzz-audit.log
+            crash-*
+            oom-*
+            timeout-*
+          if-no-files-found: ignore
+

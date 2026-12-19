@@ -36,10 +36,6 @@ AC_PROG_LIBTOOL
 AC_CANONICAL_HOST
 AC_CONFIG_MACRO_DIR([m4])
 
-dnl Disable pkg_config support for now
-dnl PKG_PROG_PKG_CONFIG
-dnl PKG_INSTALLDIR
-
 LIBCFLAGS="-DSCTP_PROCESS_LEVEL_LOCKS -DSCTP_SIMPLE_ALLOCATOR -D__Userspace__"
 APPCFLAGS=""
 
@@ -140,6 +136,11 @@ AC_ARG_ENABLE(programs,
     enable_programs=$enableval,enable_programs=yes)
 AM_CONDITIONAL([COND_PROGRAMS], [test "$enable_programs" = yes])
 
+AC_ARG_ENABLE(pkg-config,
+  AS_HELP_STRING([--enable-pkg-config], [install the pkg-config metadata]),
+  [enable_pkg_config=$enableval], [enable_pkg_config=no])
+AM_CONDITIONAL([INSTALL_PKGCONFIG], [test "x$enable_pkg_config" = "xyes"])
+
 AC_CHECK_TYPE(size_t)
 AC_CHECK_TYPE(ssize_t)
 
@@ -200,6 +201,6 @@ AC_C_BIGENDIAN
 
 AC_SUBST([LIBCFLAGS])
 AC_SUBST([APPCFLAGS])
-dnl AC_CONFIG_FILES([usrsctp.pc])
+AC_CONFIG_FILES([usrsctp.pc])
 AC_CONFIG_FILES(usrsctplib/Makefile programs/Makefile Makefile)
 AC_OUTPUT
