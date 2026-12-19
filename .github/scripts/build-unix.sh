@@ -65,6 +65,10 @@ run_with_timeout "$BUILD_TIMEOUT_SECONDS" "configure" ./configure
 run_with_timeout "$BUILD_TIMEOUT_SECONDS" "Autotools make" "$MAKE_CMD" -j2
 run_with_timeout "$BUILD_TIMEOUT_SECONDS" "Autotools distclean" "$MAKE_CMD" distclean
 
+if [ "${AUTOTOOLS_ONLY:-0}" = "1" ]; then
+  exit 0
+fi
+
 echo "== CMake feature matrix =="
 for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF ON OFF"; do
   set -- $config
