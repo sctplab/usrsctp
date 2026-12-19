@@ -37,7 +37,21 @@ jobs:
             -Dsctp_invariants=1 \
             -Dsctp_debug=1 \
             -Dsctp_werror=0
-          cmake --build build-fuzz --target fuzzer_connect_multi --parallel 2
+          cmake --build build-fuzz --target fuzzer_connect_multi fuzzer_socket_options --parallel 2
+      - name: Run socket-options fuzzer smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p socket-options-corpus
+          cp -a fuzzer/CORPUS_SOCKET_OPTIONS/. socket-options-corpus/
+          export ASAN_OPTIONS=abort_on_error=1:detect_leaks=0
+          if ./build-fuzz/fuzzer/fuzzer_socket_options -max_total_time=60 socket-options-corpus > socket-options-fuzz.log 2>&1; then
+            echo "Socket-options smoke fuzzing completed successfully (60 seconds)."
+          else
+            status=$?
+            tail -n 100 socket-options-fuzz.log
+            exit "$status"
+          fi
       - name: Run candidate source smoke fuzzing
         shell: bash
         run: |
