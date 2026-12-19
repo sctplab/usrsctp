@@ -36,6 +36,15 @@ if (CMAKE_SYSTEM_NAME STREQUAL "QNX")
 	add_definitions(-D_QNX_SOURCE)
 endif ()
 
+if (CMAKE_SYSTEM_NAME MATCHES "SunOS|OpenIndiana")
+	add_definitions(-D_XPG4_2 -D__EXTENSIONS__)
+	if (CMAKE_C_COMPILER_ID STREQUAL "SunPro")
+		set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mt")
+	else ()
+		set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread")
+	endif ()
+endif ()
+
 # Match the RFC 2292 IPv6 socket API used by the Autotools build on Apple.
 if (APPLE)
 	add_definitions(-D__APPLE_USE_RFC_2292)

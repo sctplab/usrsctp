@@ -400,7 +400,7 @@ m_getm2(struct mbuf *m, int len, int how, short type, int flags, int allonebuf)
  * Copy the contents of uio into a properly sized mbuf chain.
  */
 struct mbuf *
-m_uiotombuf(struct uio *uio, int how, int len, int align, int flags)
+m_uiotombuf(sctp_uio_t *uio, int how, int len, int align, int flags)
 {
 	struct mbuf *m, *mb;
 	int error, length;
@@ -412,9 +412,9 @@ m_uiotombuf(struct uio *uio, int how, int len, int align, int flags)
 	 * the total data supplied by the uio.
 	 */
 	if (len > 0)
-		total = min(uio->uio_resid, len);
+		total = min(uio->sctp_uio_resid, len);
 	else
-		total = uio->uio_resid;
+		total = uio->sctp_uio_resid;
 	/*
 	 * The smallest unit returned by m_getm2() is a single mbuf
 	 * with pkthdr.  We can't align past it.

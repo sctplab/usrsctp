@@ -254,6 +254,25 @@ jobs:
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake autoconf automake libtool pkg-config
             CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/build-unix.sh make
 
+  openindiana:
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
+    name: OpenIndiana - Autotools and CMake feature matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test on OpenIndiana
+        uses: vmactions/openindiana-vm@b0669479e0325a25198dc7ed2a4b6089e98f91b3
+        with:
+          release: "202604-build"
+          cpu: 2
+          cache-after-prepare: true
+          prepare: |
+            pkg install --accept developer/build/cmake developer/build/gnu-make developer/build/autoconf developer/build/automake developer/build/libtool || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: |
+            set -eux
+            sh .github/scripts/build-unix.sh gmake
+
   windows:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
     name: Windows - MSVC, NMake and MinGW (x86/x64)

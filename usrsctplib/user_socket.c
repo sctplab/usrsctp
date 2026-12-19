@@ -36,6 +36,15 @@
 #include <stdio.h>
 #endif
 #include <netinet/sctp_os.h>
+#include <limits.h>
+
+#ifndef UIO_MAXIOV
+#ifdef IOV_MAX
+#define UIO_MAXIOV IOV_MAX
+#else
+#define UIO_MAXIOV 16
+#endif
+#endif
 #include <netinet/sctp_pcb.h>
 #include <netinet/sctputil.h>
 #include <netinet/sctp_var.h>
@@ -76,7 +85,7 @@ MALLOC_DEFINE(M_SONAME, "sctp_soname", "sctp soname");
 #define MAXLEN_MBUF_CHAIN  32
 
 /* Prototypes */
-extern int sctp_sosend(struct socket *so, struct sockaddr *addr, struct uio *uio,
+extern int sctp_sosend(struct socket *so, struct sockaddr *addr, sctp_uio_t *uio,
                        struct mbuf *top, struct mbuf *control, int flags,
                        /* proc is a dummy in __Userspace__ and will not be passed to sctp_lower_sosend */
                        struct proc *p);
@@ -656,32 +665,32 @@ copyiniov(struct iovec *iovp, u_int iovcnt, struct iovec **iov, int error)
 
 /* (__Userspace__) version of uiomove */
 int
-uiomove(void *cp, int n, struct uio *uio)
+uiomove(void *cp, int n, sctp_uio_t *uio)
 {
 	struct iovec *iov;
 	size_t cnt;
 	int error = 0;
 
-	if ((uio->uio_rw != UIO_READ) &&
-	    (uio->uio_rw != UIO_WRITE)) {
+	if ((uio->sctp_uio_rw != SCTP_UIO_READ) &&
+	    (uio->sctp_uio_rw != SCTP_UIO_WRITE)) {
 		return (EINVAL);
 	}
 
-	while (n > 0 && uio->uio_resid) {
-		iov = uio->uio_iov;
+	while (n > 0 && uio->sctp_uio_resid) {
+		iov = uio->sctp_uio_iov;
 		cnt = iov->iov_len;
 		if (cnt == 0) {
-			uio->uio_iov++;
-			uio->uio_iovcnt--;
+			uio->sctp_uio_iov++;
+			uio->sctp_uio_iovcnt--;
 			continue;
 		}
 		if (cnt > (size_t)n)
 			cnt = n;
 
-		switch (uio->uio_segflg) {
+		switch (uio->sctp_uio_segflg) {
 
-		case UIO_USERSPACE:
-			if (uio->uio_rw == UIO_READ)
+		case SCTP_UIO_USERSPACE:
+			if (uio->sctp_uio_rw == SCTP_UIO_READ)
 				error = copyout(cp, iov->iov_base, cnt);
 			else
 				error = copyin(iov->iov_base, cp, cnt);
@@ -689,8 +698,8 @@ uiomove(void *cp, int n, struct uio *uio)
 				goto out;
 			break;
 
-		case UIO_SYSSPACE:
-			if (uio->uio_rw == UIO_READ)
+		case SCTP_UIO_SYSSPACE:
+			if (uio->sctp_uio_rw == SCTP_UIO_READ)
 				memcpy(iov->iov_base, cp, cnt);
 			else
 				memcpy(cp, iov->iov_base, cnt);
@@ -698,8 +707,8 @@ uiomove(void *cp, int n, struct uio *uio)
 		}
 		iov->iov_base = (char *)iov->iov_base + cnt;
 		iov->iov_len -= cnt;
-		uio->uio_resid -= cnt;
-		uio->uio_offset += (off_t)cnt;
+		uio->sctp_uio_resid -= cnt;
+		uio->sctp_uio_offset += (off_t)cnt;
 		cp = (char *)cp + cnt;
 		n -= (int)cnt;
 	}
@@ -796,7 +805,7 @@ userspace_sctp_sendmsg(struct socket *so,
                        uint32_t context)
 {
 	struct sctp_sndrcvinfo sndrcvinfo, *sinfo = &sndrcvinfo;
-	struct uio auio;
+	sctp_uio_t auio;
 	struct iovec iov[1];
 
 	memset(sinfo, 0, sizeof(struct sctp_sndrcvinfo));
@@ -833,15 +842,15 @@ userspace_sctp_sendmsg(struct socket *so,
 	iov[0].iov_base = (caddr_t)data;
 	iov[0].iov_len = len;
 
-	auio.uio_iov =  iov;
-	auio.uio_iovcnt = 1;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_WRITE;
-	auio.uio_offset = 0;			/* XXX */
-	auio.uio_resid = len;
+	auio.sctp_uio_iov =  iov;
+	auio.sctp_uio_iovcnt = 1;
+	auio.sctp_uio_segflg = SCTP_UIO_USERSPACE;
+	auio.sctp_uio_rw = SCTP_UIO_WRITE;
+	auio.sctp_uio_offset = 0;			/* XXX */
+	auio.sctp_uio_resid = len;
 	errno = sctp_lower_sosend(so, to, &auio, NULL, NULL, 0, sinfo);
 	if (errno == 0) {
-		return (len - auio.uio_resid);
+		return (len - auio.sctp_uio_resid);
 	} else {
 		return (-1);
 	}
@@ -860,7 +869,7 @@ usrsctp_sendv(struct socket *so,
               int flags)
 {
 	struct sctp_sndrcvinfo sinfo;
-	struct uio auio;
+	sctp_uio_t auio;
 	struct iovec iov[1];
 	int use_sinfo;
 	ssize_t result;
@@ -950,18 +959,18 @@ usrsctp_sendv(struct socket *so,
 	iov[0].iov_base = (caddr_t)data;
 	iov[0].iov_len = len;
 
-	auio.uio_iov =  iov;
-	auio.uio_iovcnt = 1;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_WRITE;
-	auio.uio_offset = 0;			/* XXX */
-	auio.uio_resid = len;
+	auio.sctp_uio_iov =  iov;
+	auio.sctp_uio_iovcnt = 1;
+	auio.sctp_uio_segflg = SCTP_UIO_USERSPACE;
+	auio.sctp_uio_rw = SCTP_UIO_WRITE;
+	auio.sctp_uio_offset = 0;			/* XXX */
+	auio.sctp_uio_resid = len;
 	errno = sctp_lower_sosend(so, to, &auio, NULL, NULL, flags, use_sinfo ? &sinfo : NULL);
 	if (errno == 0) {
 		if ((to != NULL) && (assoc_id != NULL)) {
 			*assoc_id = usrsctp_getassocid(so, to);
 		}
-		result = (ssize_t)(len - auio.uio_resid);
+		result = (ssize_t)(len - auio.sctp_uio_resid);
 	} else {
 		result = -1;
 	}
@@ -984,7 +993,7 @@ userspace_sctp_sendmbuf(struct socket *so,
 {
 
 	struct sctp_sndrcvinfo sndrcvinfo, *sinfo = &sndrcvinfo;
-	/*    struct uio auio;
+	/*    sctp_uio_t auio;
 	      struct iovec iov[1]; */
 	int error = 0;
 	int uflags = 0;
@@ -1047,7 +1056,7 @@ userspace_sctp_recvmsg(struct socket *so,
     struct sctp_sndrcvinfo *sinfo,
     int *msg_flags)
 {
-	struct uio auio;
+	sctp_uio_t auio;
 	struct iovec iov[SCTP_SMALL_IOVEC_SIZE];
 	struct iovec *tiov;
 	int iovlen = 1;
@@ -1059,21 +1068,21 @@ userspace_sctp_recvmsg(struct socket *so,
 	iov[0].iov_base = dbuf;
 	iov[0].iov_len = len;
 
-	auio.uio_iov = iov;
-	auio.uio_iovcnt = iovlen;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_READ;
-	auio.uio_offset = 0;			/* XXX */
-	auio.uio_resid = 0;
+	auio.sctp_uio_iov = iov;
+	auio.sctp_uio_iovcnt = iovlen;
+	auio.sctp_uio_segflg = SCTP_UIO_USERSPACE;
+	auio.sctp_uio_rw = SCTP_UIO_READ;
+	auio.sctp_uio_offset = 0;			/* XXX */
+	auio.sctp_uio_resid = 0;
 	tiov = iov;
 	for (i = 0; i <iovlen; i++, tiov++) {
-		if ((auio.uio_resid += tiov->iov_len) < 0) {
+		if ((auio.sctp_uio_resid += tiov->iov_len) < 0) {
 			error = EINVAL;
 			SCTP_PRINTF("%s: error = %d\n", __func__, error);
 			return (-1);
 		}
 	}
-	ulen = auio.uio_resid;
+	ulen = auio.sctp_uio_resid;
 	if (fromlenp != NULL) {
 		fromlen = *fromlenp;
 	} else {
@@ -1084,7 +1093,7 @@ userspace_sctp_recvmsg(struct socket *so,
 		    (struct sctp_sndrcvinfo *)sinfo, 1);
 
 	if (error) {
-		if ((auio.uio_resid != ulen) &&
+		if ((auio.sctp_uio_resid != ulen) &&
 		    (error == EINTR ||
 #if !defined(__NetBSD__)
 		     error == ERESTART ||
@@ -1118,7 +1127,7 @@ userspace_sctp_recvmsg(struct socket *so,
 	}
 	if (error == 0) {
 		/* ready return value */
-		return (ulen - auio.uio_resid);
+		return (ulen - auio.sctp_uio_resid);
 	} else {
 		SCTP_PRINTF("%s: error = %d\n", __func__, error);
 		return (-1);
@@ -1136,7 +1145,7 @@ usrsctp_recvv(struct socket *so,
     unsigned int *infotype,
     int *msg_flags)
 {
-	struct uio auio;
+	sctp_uio_t auio;
 	struct iovec iov[SCTP_SMALL_IOVEC_SIZE];
 	struct iovec *tiov;
 	int iovlen = 1;
@@ -1154,20 +1163,20 @@ usrsctp_recvv(struct socket *so,
 	iov[0].iov_base = dbuf;
 	iov[0].iov_len = len;
 
-	auio.uio_iov = iov;
-	auio.uio_iovcnt = iovlen;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_READ;
-	auio.uio_offset = 0;			/* XXX */
-	auio.uio_resid = 0;
+	auio.sctp_uio_iov = iov;
+	auio.sctp_uio_iovcnt = iovlen;
+	auio.sctp_uio_segflg = SCTP_UIO_USERSPACE;
+	auio.sctp_uio_rw = SCTP_UIO_READ;
+	auio.sctp_uio_offset = 0;			/* XXX */
+	auio.sctp_uio_resid = 0;
 	tiov = iov;
 	for (i = 0; i <iovlen; i++, tiov++) {
-		if ((auio.uio_resid += tiov->iov_len) < 0) {
+		if ((auio.sctp_uio_resid += tiov->iov_len) < 0) {
 			errno = EINVAL;
 			return (-1);
 		}
 	}
-	ulen = auio.uio_resid;
+	ulen = auio.sctp_uio_resid;
 	if (fromlenp != NULL) {
 		fromlen = *fromlenp;
 	} else {
@@ -1177,7 +1186,7 @@ usrsctp_recvv(struct socket *so,
 		    from, fromlen, msg_flags,
 		    (struct sctp_sndrcvinfo *)&seinfo, 1);
 	if (errno) {
-		if ((auio.uio_resid != ulen) &&
+		if ((auio.sctp_uio_resid != ulen) &&
 		    (errno == EINTR ||
 #if !defined(__NetBSD__)
 		     errno == ERESTART ||
@@ -1243,7 +1252,7 @@ usrsctp_recvv(struct socket *so,
 	if ((fromlenp != NULL) &&
 	    (fromlen > 0) &&
 	    (from != NULL) &&
-	    (ulen > auio.uio_resid)) {
+	    (ulen > auio.sctp_uio_resid)) {
 		switch (from->sa_family) {
 #if defined(INET)
 		case AF_INET:
@@ -1269,7 +1278,7 @@ usrsctp_recvv(struct socket *so,
 out:
 	if (errno == 0) {
 		/* ready return value */
-		return (ulen - auio.uio_resid);
+		return (ulen - auio.sctp_uio_resid);
 	} else {
 		return (-1);
 	}

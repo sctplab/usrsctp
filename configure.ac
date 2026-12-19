@@ -66,7 +66,8 @@ openbsd*)
   CFLAGS="$CFLAGS -std=c99 -pthread"
   ;;
 solaris*)
-  CFLAGS="$CFLAGS -D_XPG4_2"
+  CFLAGS="$CFLAGS -pthread -D_XPG4_2 -D__EXTENSIONS__"
+  LDFLAGS="$LDFLAGS -pthread"
   ;;
 esac
 

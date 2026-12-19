@@ -304,7 +304,11 @@ void sctp_over_udp_restart(void);
 
 int
 sctp_soreceive(struct socket *so, struct sockaddr **psa,
+#if defined(__Userspace__)
+    sctp_uio_t *uio,
+#else
     struct uio *uio,
+#endif
     struct mbuf **mp0,
     struct mbuf **controlp,
     int *flagsp);

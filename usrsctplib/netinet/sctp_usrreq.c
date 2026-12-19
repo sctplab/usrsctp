@@ -7966,10 +7966,12 @@ sctp_connect(struct socket *so, struct mbuf *nam, struct proc *p)
 		struct sockaddr_in6 *sin6;
 
 #endif
+#if !defined(__sun)
 		if (addr->sa_len != sizeof(struct sockaddr_in6)) {
 			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ, EINVAL);
 			return (EINVAL);
 		}
+#endif
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 		sin6 = (struct sockaddr_in6 *)addr;
 		if (p != NULL && (error = prison_remote_ip6(p->td_ucred, &sin6->sin6_addr)) != 0) {
@@ -7988,10 +7990,12 @@ sctp_connect(struct socket *so, struct mbuf *nam, struct proc *p)
 
 #endif
 #if !defined(_WIN32)
+#if !defined(__sun)
 		if (addr->sa_len != sizeof(struct sockaddr_in)) {
 			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ, EINVAL);
 			return (EINVAL);
 		}
+#endif
 #endif
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 		sin = (struct sockaddr_in *)addr;

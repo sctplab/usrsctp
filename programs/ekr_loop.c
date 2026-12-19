@@ -183,18 +183,7 @@ receive_cb(struct socket *sock, union sctp_sockstore addr, void *data,
 				   (flags & MSG_EOR) ? ", EOR" : "");
 		}
 		free(data);
-	} else {
-#ifndef _WIN32
-		debug_printf_clean("EKR_LOOP EOF callback thread=%llu sock=%p address=%p\n",
-		                   (unsigned long long)pthread_self(), (void *)sock, ulp_info);
-#else
-		debug_printf_clean("EKR_LOOP EOF callback thread=%lu sock=%p address=%p\n",
-		                   (unsigned long)GetCurrentThreadId(), (void *)sock, ulp_info);
-#endif
-		usrsctp_deregister_address(ulp_info);
-		usrsctp_close(sock);
-		debug_printf_clean("EKR_LOOP EOF close returned sock=%p\n", (void *)sock);
-}
+	}
 	return (1);
 }
 
@@ -636,8 +625,6 @@ main(int argc, char *argv[])
 #endif
 	}
 	free(line);
-	debug_printf_clean("EKR_LOOP shutdown begin client=%p server=%p listener=%p\n",
-	                   (void *)s_c, (void *)s_s, (void *)s_l);
 	if (usrsctp_shutdown(s_c, SHUT_WR) < 0) {
 		perror("usrsctp_shutdown client");
 		exit(EXIT_FAILURE);
@@ -647,8 +634,12 @@ main(int argc, char *argv[])
 		perror("usrsctp_shutdown server");
 		exit(EXIT_FAILURE);
 	}
-
 	debug_printf_clean("EKR_LOOP server SHUT_WR completed; entering finish loop\n");
+	/* The main thread owns socket and address teardown. */
+	usrsctp_close(s_c);
+	usrsctp_close(s_s);
+	usrsctp_deregister_address((void *)&fd_c);
+	usrsctp_deregister_address((void *)&fd_s);
 	while (usrsctp_finish() != 0) {
 		debug_printf("Waiting for usrsctp_finish()\n");
 #ifdef _WIN32
