@@ -7812,6 +7812,9 @@ sctp_setopt(struct socket *so, int optname, void *optval, size_t optsize,
 		error = ENOPROTOOPT;
 		break;
 	} /* end switch (opt) */
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 	return (error);
 }
 

@@ -269,6 +269,21 @@ sotryref(struct socket *so)
 	return (referenced);
 }
 
+int
+sotryref_callback(struct socket *so, struct sctp_inpcb *inp)
+{
+	int referenced = 0;
+
+	SOCK_LOCK(so);
+	if ((so->so_count > 0) &&
+	    (atomic_fetchadd_int(&inp->recv_callback_closing, 0) == 0)) {
+		soref(so);
+		referenced = 1;
+	}
+	SOCK_UNLOCK(so);
+	return (referenced);
+}
+
 /* Taken from  /src/sys/kern/uipc_socket.c
  * and modified for __Userspace__
  */
@@ -332,14 +347,34 @@ sofree(struct socket *so)
 
 
 
+static void
+so_mark_recv_callbacks_closing(struct socket *so)
+{
+	if (so->so_pcb != NULL) {
+		struct sctp_inpcb *inp = so->so_pcb;
+
+		atomic_add_int(&inp->recv_callback_closing, 1);
+	}
+}
+
 /* Taken from  /src/sys/kern/uipc_socket.c */
 void
 soabort(struct socket *so)
 {
+	/*
+	 * Mark the endpoint before sctp_abort() detaches it from the socket.
+	 * Otherwise so_pcb is NULL by the time the callback queue is closed.
+	 */
+	SOCK_LOCK(so);
+	so_mark_recv_callbacks_closing(so);
+	SOCK_UNLOCK(so);
 	sctp_abort(so);
 	ACCEPT_LOCK();
 	SOCK_LOCK(so);
 	sofree(so);
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 }
 
 
@@ -828,6 +863,7 @@ usrsctp_sendv(struct socket *so,
 	struct uio auio;
 	struct iovec iov[1];
 	int use_sinfo;
+	ssize_t result;
 	sctp_assoc_t *assoc_id;
 
 	if (so == NULL) {
@@ -925,10 +961,12 @@ usrsctp_sendv(struct socket *so,
 		if ((to != NULL) && (assoc_id != NULL)) {
 			*assoc_id = usrsctp_getassocid(so, to);
 		}
-		return (len - auio.uio_resid);
+		result = (ssize_t)(len - auio.uio_resid);
 	} else {
-		return (-1);
+		result = -1;
 	}
+	sctp_dispatch_recv_callbacks();
+	return (result);
 }
 
 
@@ -2030,6 +2068,7 @@ usrsctp_close(struct socket *so) {
 		}
 		ACCEPT_LOCK();
 		SOCK_LOCK(so);
+		so_mark_recv_callbacks_closing(so);
 		sorele(so);
 	}
 }
@@ -2057,11 +2096,15 @@ usrsctp_shutdown(struct socket *so, int how)
 	if (how != SHUT_RD) {
 		errno = sctp_shutdown(so);
 		if (errno) {
+#if defined(__Userspace__)
+			sctp_dispatch_recv_callbacks();
+#endif
 			return (-1);
-		} else {
-			return (0);
 		}
 	}
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 	return (0);
 }
 

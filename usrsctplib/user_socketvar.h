@@ -390,11 +390,13 @@ extern userland_cond_t accept_cond;
 void	soisconnecting(struct socket *so);
 void	soisdisconnecting(struct socket *so);
 void	soisconnected(struct socket *so);
+struct sctp_inpcb;
 struct socket * sonewconn(struct socket *head, int connstatus);
 void	socantrcvmore(struct socket *so);
 void	socantsendmore(struct socket *so);
 void	sofree(struct socket *so);
 int	sotryref(struct socket *so);
+int	sotryref_callback(struct socket *so, struct sctp_inpcb *inp);
 
 
 
@@ -475,6 +477,8 @@ extern int sctp6_attach(struct socket *so, int proto, uint32_t vrf_id);
 extern int sctp_abort(struct socket *so);
 extern int sctp6_abort(struct socket *so);
 extern void sctp_close(struct socket *so);
+extern int sotryref(struct socket *so);
+int sotryref_callback(struct socket *so, struct sctp_inpcb *inp);
 extern int soaccept(struct socket *so, struct sockaddr **nam);
 extern int solisten(struct socket *so, int backlog);
 extern int  soreserve(struct socket *so, u_long sndcc, u_long rcvcc);

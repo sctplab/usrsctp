@@ -48,6 +48,180 @@
 #include <netinet/sctp_timer.h>
 #include <netinet/sctp_indata.h>
 #include <netinet/sctp_auth.h>
+
+#if defined(__Userspace__)
+/*
+ * Receive callbacks must not run while packet processing is using stream or
+ * read-queue entries. Queue independent callback arguments while holding the
+ * TCB lock, then dispatch them at the outer input/timer/API safe points.
+ *
+ * The TCB reference keeps the association and endpoint alive for the whole
+ * drain. Each event takes a socket reference while the TCB still points at it.
+ */
+#if defined(_WIN32)
+#define SCTP_RECV_CALLBACK_THREAD_ID() GetCurrentThreadId()
+#define SCTP_RECV_CALLBACK_THREAD_EQUAL(a, b) ((a) == (b))
+#else
+#define SCTP_RECV_CALLBACK_THREAD_ID() pthread_self()
+#define SCTP_RECV_CALLBACK_THREAD_EQUAL(a, b) pthread_equal((a), (b))
+#endif
+
+struct sctp_recv_callback {
+	struct sctp_recv_callback *next;
+	struct socket *so;
+	int (*callback)(struct socket *, union sctp_sockstore, void *, size_t,
+	                struct sctp_rcvinfo, int, void *);
+	union sctp_sockstore addr;
+	void *buffer;
+	size_t length;
+	struct sctp_rcvinfo rcv;
+	int flags;
+	void *ulp_info;
+};
+
+static TAILQ_HEAD(, sctp_tcb) sctp_recv_callback_pending =
+    TAILQ_HEAD_INITIALIZER(sctp_recv_callback_pending);
+
+static int
+sctp_queue_recv_callback(struct sctp_tcb *stcb, struct socket *so,
+                         union sctp_sockstore addr, void *buffer,
+                         size_t length, struct sctp_rcvinfo rcv, int flags)
+{
+	struct sctp_recv_callback *event;
+
+	SCTP_TCB_LOCK_ASSERT(stcb);
+	if ((so == NULL) || (stcb->sctp_ep->recv_callback == NULL)) {
+		free(buffer);
+		return (0);
+	}
+	event = malloc(sizeof(*event));
+	if (event == NULL) {
+		free(buffer);
+		return (0);
+	}
+	/*
+	 * sotryref_callback() is safe here: the TCB lock guarantees that so is still
+	 * the socket attached to this association while the reference is taken.
+	 */
+	if (!sotryref_callback(so, stcb->sctp_ep)) {
+		free(event);
+		free(buffer);
+		return (0);
+	}
+	memset(event, 0, sizeof(*event));
+	event->so = so;
+	event->callback = stcb->sctp_ep->recv_callback;
+	event->addr = addr;
+	event->buffer = buffer;
+	event->length = length;
+	event->rcv = rcv;
+	event->flags = flags;
+	event->ulp_info = stcb->sctp_ep->ulp_info;
+
+	if (stcb->recv_callback_tail != NULL) {
+		stcb->recv_callback_tail->next = event;
+	} else {
+		stcb->recv_callback_head = event;
+	}
+	stcb->recv_callback_tail = event;
+
+	if (stcb->recv_callback_active == 0) {
+		stcb->recv_callback_active = 1;
+		stcb->recv_callback_thread = SCTP_RECV_CALLBACK_THREAD_ID();
+		stcb->recv_callback_inp = stcb->sctp_ep;
+		SCTP_INP_INCR_REF(stcb->recv_callback_inp);
+		atomic_add_int(&stcb->asoc.refcnt, 1);
+		/* The pending-list lock is released before taking any TCB lock. */
+		ACCEPT_LOCK();
+		TAILQ_INSERT_TAIL(&sctp_recv_callback_pending, stcb,
+		                  recv_callback_pending);
+		ACCEPT_UNLOCK();
+	}
+	return (1);
+}
+
+static void
+sctp_dispatch_one_recv_callback_queue(struct sctp_tcb *stcb)
+{
+	struct sctp_recv_callback *event;
+
+	SCTP_TCB_LOCK(stcb);
+	for (;;) {
+		event = stcb->recv_callback_head;
+		if (event == NULL) {
+			struct sctp_inpcb *inp;
+
+			stcb->recv_callback_tail = NULL;
+			stcb->recv_callback_active = 0;
+			inp = stcb->recv_callback_inp;
+			stcb->recv_callback_inp = NULL;
+			SCTP_INP_DECR_REF(inp);
+			atomic_subtract_int(&stcb->asoc.refcnt, 1);
+			SCTP_TCB_UNLOCK(stcb);
+			return;
+		}
+		stcb->recv_callback_head = event->next;
+		if (stcb->recv_callback_head == NULL) {
+			stcb->recv_callback_tail = NULL;
+		}
+		SCTP_TCB_UNLOCK(stcb);
+
+		/* No SCTP locks are held while application code runs. */
+		event->callback(event->so, event->addr, event->buffer,
+		                event->length, event->rcv, event->flags,
+		                event->ulp_info);
+
+		/*
+		 * sorele() may run sofree(), which calls sctp_close() and needs
+		 * the TCB lock. Release the socket reference before reacquiring it.
+		 */
+		ACCEPT_LOCK();
+		SOCK_LOCK(event->so);
+		sorele(event->so);
+		free(event);
+
+		SCTP_TCB_LOCK(stcb);
+	}
+}
+
+void
+sctp_dispatch_recv_callbacks(void)
+{
+	struct sctp_tcb *stcb, *next;
+	int saved_errno = errno;
+#if defined(_WIN32)
+	DWORD current_thread = SCTP_RECV_CALLBACK_THREAD_ID();
+#else
+	pthread_t current_thread = SCTP_RECV_CALLBACK_THREAD_ID();
+#endif
+
+	for (;;) {
+		stcb = NULL;
+		ACCEPT_LOCK();
+		TAILQ_FOREACH_SAFE(stcb, &sctp_recv_callback_pending,
+		                   recv_callback_pending, next) {
+			if (SCTP_RECV_CALLBACK_THREAD_EQUAL(stcb->recv_callback_thread,
+			                                    current_thread)) {
+				TAILQ_REMOVE(&sctp_recv_callback_pending, stcb,
+				             recv_callback_pending);
+				break;
+			}
+		}
+		ACCEPT_UNLOCK();
+		if (stcb == NULL) {
+			errno = saved_errno;
+			return;
+		}
+		/*
+		 * Only the thread that queued the first event for this
+		 * association drains it. A different input thread must be able
+		 * to return while an application callback waits for it.
+		 */
+		sctp_dispatch_one_recv_callback_queue(stcb);
+	}
+}
+#endif
+
 #include <netinet/sctp_asconf.h>
 #include <netinet/sctp_bsd_addr.h>
 
@@ -4419,19 +4593,14 @@ sctp_ulp_notify(uint32_t notification, struct sctp_tcb *stcb,
 	case SCTP_NOTIFY_ASSOC_DOWN:
 		sctp_notify_assoc_change(SCTP_SHUTDOWN_COMP, stcb, error, NULL, false, false, so_locked);
 #if defined(__Userspace__)
-		if (inp->recv_callback) {
-			if (stcb->sctp_socket) {
-				union sctp_sockstore addr;
-				struct sctp_rcvinfo rcv;
+		if (inp->recv_callback && stcb->sctp_socket) {
+			union sctp_sockstore addr;
+			struct sctp_rcvinfo rcv;
 
-				memset(&addr, 0, sizeof(union sctp_sockstore));
-				memset(&rcv, 0, sizeof(struct sctp_rcvinfo));
-				atomic_add_int(&stcb->asoc.refcnt, 1);
-				SCTP_TCB_UNLOCK(stcb);
-				inp->recv_callback(stcb->sctp_socket, addr, NULL, 0, rcv, 0, inp->ulp_info);
-				SCTP_TCB_LOCK(stcb);
-				atomic_subtract_int(&stcb->asoc.refcnt, 1);
-			}
+			memset(&addr, 0, sizeof(union sctp_sockstore));
+			memset(&rcv, 0, sizeof(struct sctp_rcvinfo));
+			sctp_queue_recv_callback(stcb, stcb->sctp_socket,
+			                         addr, NULL, 0, rcv, 0);
 		}
 #endif
 		break;
@@ -5420,17 +5589,6 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 			SCTP_INP_READ_LOCK(inp);
 		}
 		so = stcb->sctp_socket;
-		/*
-		 * Reassembly can invoke the callback before the control is placed
-		 * on the socket read queue. In that case sctp_sballoc() has not
-		 * charged these mbufs to either receive buffer, so do not release
-		 * accounting that was never acquired.
-		 */
-		if (control->on_read_q) {
-			for (m = control->data; m; m = SCTP_BUF_NEXT(m)) {
-				sctp_sbfree(control, control->stcb, &so->so_rcv, m);
-			}
-		}
 		m_copydata(control->data, 0, length, buffer);
 		memset(&rcv, 0, sizeof(struct sctp_rcvinfo));
 		rcv.rcv_sid = control->sinfo_stream;
@@ -5467,6 +5625,23 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 		if (control->spec_flags & M_NOTIFICATION) {
 			flags |= MSG_NOTIFICATION;
 		}
+		if (!sctp_queue_recv_callback(stcb, so, addr, buffer, length, rcv, flags)) {
+			if (inp_read_lock_held == 0) {
+				SCTP_INP_READ_UNLOCK(inp);
+			}
+			return;
+		}
+		/*
+		 * Reassembly can invoke the callback before the control is placed
+		 * on the socket read queue. In that case sctp_sballoc() has not
+		 * charged these mbufs to either receive buffer, so do not release
+		 * accounting that was never acquired.
+		 */
+		if (control->on_read_q) {
+			for (m = control->data; m; m = SCTP_BUF_NEXT(m)) {
+				sctp_sbfree(control, control->stcb, &so->so_rcv, m);
+			}
+		}
 		SCTP_FUZZ_TRACE_CALLBACK("partial-delivery-free-before", inp, stcb, control, trace_mbuf, length, inp_read_lock_held);
 		sctp_m_freem(control->data);
 		control->data = NULL;
@@ -5480,16 +5655,9 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 			control->whoFrom = NULL;
 			sctp_free_a_readq(stcb, control);
 		}
-		atomic_add_int(&stcb->asoc.refcnt, 1);
-		SCTP_TCB_UNLOCK(stcb);
 		if (inp_read_lock_held == 0) {
 			SCTP_INP_READ_UNLOCK(inp);
 		}
-		SCTP_FUZZ_TRACE_CALLBACK("partial-delivery-callback-before", inp, stcb, control, trace_mbuf, length, inp_read_lock_held);
-		inp->recv_callback(so, addr, buffer, length, rcv, flags, inp->ulp_info);
-		SCTP_FUZZ_TRACE_CALLBACK("partial-delivery-callback-after", inp, stcb, control, trace_mbuf, length, inp_read_lock_held);
-		SCTP_TCB_LOCK(stcb);
-		atomic_subtract_int(&stcb->asoc.refcnt, 1);
 	}
 }
 #endif
@@ -7473,6 +7641,9 @@ sctp_sorecvmsg(struct socket *so,
 		}
 	}
  stage_left:
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 	if (wakeup_read_socket) {
 		sctp_sorwakeup(inp, so);
 	}

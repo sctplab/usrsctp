@@ -108,6 +108,20 @@ for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF O
       fi
       run_with_timeout "$TEST_TIMEOUT_SECONDS" "test_close_race 1000 $test_case" "$test_bin" 1000 "$test_case"
     done
+    test_bin="$build_dir/programs/test_recv_callback_deadlock"
+    if [ ! -x "$test_bin" ]; then
+      echo "Required test executable not found: $test_bin" >&2
+      exit 1
+    fi
+    run_with_timeout "$TEST_TIMEOUT_SECONDS" "test_recv_callback_deadlock" "$test_bin"
+
+    test_bin="$build_dir/programs/test_forward_tsn_callback_race"
+    if [ ! -x "$test_bin" ]; then
+      echo "Required test executable not found: $test_bin" >&2
+      exit 1
+    fi
+    run_with_timeout "$TEST_TIMEOUT_SECONDS" "test_forward_tsn_callback_race" "$test_bin"
+
     for test_case in "ordered" "unordered"; do
       test_bin="$build_dir/programs/test_partial_delivery_race"
       if [ ! -x "$test_bin" ]; then

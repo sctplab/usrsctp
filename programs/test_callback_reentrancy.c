@@ -68,11 +68,15 @@ struct endpoint {
 static struct endpoint endpoint_a, endpoint_b;
 static size_t received;
 static unsigned int callbacks;
+static unsigned int assoc_notifications;
+static unsigned int assoc_down_callbacks;
 static int callback_error;
 static int callback_api;
+static int socket_closed_in_callback;
 
 #define CALLBACK_GETSOCKOPT 1
 #define CALLBACK_GET_EVENTS 2
+#define CALLBACK_ASSOC_DOWN 3
 
 static int
 conn_output(void *addr, void *buffer, size_t length, uint8_t tos, uint8_t set_df)
@@ -125,7 +129,31 @@ receive_callback(struct socket *sock, union sctp_sockstore addr, void *data,
 	(void)rcv;
 	(void)ulp_info;
 	if (flags & MSG_NOTIFICATION) {
+		if (callback_api == CALLBACK_ASSOC_DOWN) {
+			struct sctp_assoc_change *sac = data;
+
+			if ((length < sizeof(*sac)) ||
+			    (sac->sac_type != SCTP_ASSOC_CHANGE) ||
+			    (sac->sac_state != SCTP_SHUTDOWN_COMP)) {
+				callback_error = 1;
+			}
+			assoc_notifications++;
+		}
 		free(data);
+		return (1);
+	}
+	if ((callback_api == CALLBACK_ASSOC_DOWN) &&
+	    (data == NULL) && (length == 0)) {
+		if ((assoc_notifications != 1) || (assoc_down_callbacks != 0)) {
+			callback_error = 1;
+		}
+		assoc_down_callbacks++;
+		/*
+		 * Close from the terminal callback. The callback queue's socket,
+		 * endpoint and association references must keep teardown safe.
+		 */
+		usrsctp_close(sock);
+		socket_closed_in_callback = 1;
 		return (1);
 	}
 
@@ -227,12 +255,17 @@ main(int argc, char **argv)
 
 	if ((argc != 2) ||
 	    ((strcmp(argv[1], "getsockopt") != 0) &&
-	     (strcmp(argv[1], "get_events") != 0))) {
-		fprintf(stderr, "Usage: %s getsockopt|get_events\n", argv[0]);
+	     (strcmp(argv[1], "get_events") != 0) &&
+	     (strcmp(argv[1], "assoc_down") != 0))) {
+		fprintf(stderr, "Usage: %s getsockopt|get_events|assoc_down\n", argv[0]);
 		return (EXIT_FAILURE);
 	}
-	callback_api = (strcmp(argv[1], "getsockopt") == 0) ?
-	    CALLBACK_GETSOCKOPT : CALLBACK_GET_EVENTS;
+	if (strcmp(argv[1], "assoc_down") == 0) {
+		callback_api = CALLBACK_ASSOC_DOWN;
+	} else {
+		callback_api = (strcmp(argv[1], "getsockopt") == 0) ?
+		    CALLBACK_GETSOCKOPT : CALLBACK_GET_EVENTS;
+	}
 	printf("Testing receive callback re-entry: %s\n", argv[1]);
 	fflush(stdout);
 
@@ -262,6 +295,19 @@ main(int argc, char **argv)
 		fprintf(stderr, "Association was not established\n");
 		return (EXIT_FAILURE);
 	}
+	if (callback_api == CALLBACK_ASSOC_DOWN) {
+		struct sctp_event event;
+
+		memset(&event, 0, sizeof(event));
+		event.se_assoc_id = SCTP_CURRENT_ASSOC;
+		event.se_type = SCTP_ASSOC_CHANGE;
+		event.se_on = 1;
+		if (usrsctp_setsockopt(endpoint_b.sock, IPPROTO_SCTP,
+		                       SCTP_EVENT, &event, sizeof(event)) < 0) {
+			perror("SCTP_EVENT");
+			return (EXIT_FAILURE);
+		}
+	}
 	for (i = 0; i < MESSAGE_SIZE; i++) {
 		message[i] = pattern(i);
 	}
@@ -275,17 +321,40 @@ main(int argc, char **argv)
 		deliver(&endpoint_a);
 		deliver(&endpoint_b);
 	}
-	if (callback_error || (received != MESSAGE_SIZE) || (callbacks < 2)) {
-		fprintf(stderr,
-		        "Callback re-entry failed: bytes=%zu callbacks=%u error=%d\n",
-		        received, callbacks, callback_error);
-		return (EXIT_FAILURE);
+	if (callback_api == CALLBACK_ASSOC_DOWN) {
+		if (usrsctp_shutdown(endpoint_a.sock, SHUT_WR) < 0) {
+			perror("usrsctp_shutdown");
+			return (EXIT_FAILURE);
+		}
+		for (i = 0; (i < 10000) && (assoc_down_callbacks == 0); i++) {
+			deliver(&endpoint_a);
+			deliver(&endpoint_b);
+			usleep(1000);
+		}
+		if (callback_error || (assoc_notifications != 1) ||
+		    (assoc_down_callbacks != 1) || !socket_closed_in_callback) {
+			fprintf(stderr,
+			        "Association-down callback failed: notifications=%u terminal=%u closed=%d error=%d\n",
+			        assoc_notifications, assoc_down_callbacks,
+			        socket_closed_in_callback, callback_error);
+			return (EXIT_FAILURE);
+		}
+		printf("Association-down notification and terminal callback delivered in order; socket closed from callback\n");
+	} else {
+		if (callback_error || (received != MESSAGE_SIZE) || (callbacks < 2)) {
+			fprintf(stderr,
+			        "Callback re-entry failed: bytes=%zu callbacks=%u error=%d\n",
+			        received, callbacks, callback_error);
+			return (EXIT_FAILURE);
+		}
+		printf("Receive callback re-entered socket API successfully (%u callbacks, %zu bytes)\n",
+		       callbacks, received);
 	}
-	printf("Receive callback re-entered socket API successfully (%u callbacks, %zu bytes)\n",
-	       callbacks, received);
 
 	usrsctp_close(endpoint_a.sock);
-	usrsctp_close(endpoint_b.sock);
+	if (!socket_closed_in_callback) {
+		usrsctp_close(endpoint_b.sock);
+	}
 	usrsctp_deregister_address(&endpoint_a);
 	usrsctp_deregister_address(&endpoint_b);
 	for (ms = 0; usrsctp_finish() != 0; ms += 100) {

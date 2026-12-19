@@ -114,6 +114,7 @@ void sctp_invoke_recv_callback(struct sctp_inpcb *,
     struct sctp_tcb *,
     struct sctp_queued_to_read *,
     int);
+void sctp_dispatch_recv_callbacks(void);
 
 #endif
 void
