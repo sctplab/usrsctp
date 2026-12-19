@@ -1048,6 +1048,12 @@ struct sockaddr_conn {
 
 typedef void *(*start_routine_t)(void *);
 
+/* Deferred AF_CONN input used to avoid synchronous callback re-entry. */
+int sctp_conninput_defer_start(void);
+void sctp_conn_output_enter(void);
+void sctp_conn_output_leave(void);
+void sctp_conninput_drain(void);
+
 extern int
 sctp_userspace_thread_create(userland_thread_t *thread, start_routine_t start_routine);
 

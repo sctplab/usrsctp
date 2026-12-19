@@ -72,6 +72,91 @@
 #endif
 userland_mutex_t accept_mtx;
 userland_cond_t accept_cond;
+
+struct sctp_deferred_conninput {
+	struct sctp_deferred_conninput *next;
+	void *addr;
+	size_t length;
+	uint8_t ecn_bits;
+	unsigned char data[1];
+};
+
+struct sctp_conninput_state {
+	unsigned int output_depth;
+	int draining;
+	struct sctp_deferred_conninput *head;
+	struct sctp_deferred_conninput *tail;
+};
+
+#if defined(_WIN32)
+static DWORD sctp_conninput_tls_key = TLS_OUT_OF_INDEXES;
+#else
+static pthread_key_t sctp_conninput_tls_key;
+#endif
+
+static struct sctp_conninput_state *
+sctp_conninput_get_state(void)
+{
+#if defined(_WIN32)
+	if (sctp_conninput_tls_key == TLS_OUT_OF_INDEXES)
+		return (NULL);
+	return ((struct sctp_conninput_state *)TlsGetValue(sctp_conninput_tls_key));
+#else
+	return ((struct sctp_conninput_state *)pthread_getspecific(sctp_conninput_tls_key));
+#endif
+}
+
+static int
+sctp_conninput_set_state(struct sctp_conninput_state *state)
+{
+#if defined(_WIN32)
+	return (TlsSetValue(sctp_conninput_tls_key, state) ? 0 : ENOMEM);
+#else
+	return (pthread_setspecific(sctp_conninput_tls_key, state) == 0 ? 0 : ENOMEM);
+#endif
+}
+
+int
+sctp_conninput_defer_start(void)
+{
+	struct sctp_conninput_state *state;
+
+	state = sctp_conninput_get_state();
+	if (state != NULL)
+		return (EBUSY);
+	state = (struct sctp_conninput_state *)calloc(1, sizeof(*state));
+	if (state == NULL)
+		return (ENOMEM);
+	if (sctp_conninput_set_state(state) != 0) {
+		free(state);
+		return (ENOMEM);
+	}
+	return (0);
+}
+
+void
+sctp_conn_output_enter(void)
+{
+	struct sctp_conninput_state *state;
+
+	state = sctp_conninput_get_state();
+	if (state != NULL)
+		state->output_depth++;
+}
+
+void
+sctp_conn_output_leave(void)
+{
+	struct sctp_conninput_state *state;
+
+	state = sctp_conninput_get_state();
+	if (state == NULL)
+		return;
+	KASSERT(state->output_depth > 0,
+	        ("sctp_conn_output_leave: unbalanced callback"));
+	state->output_depth--;
+}
+
 #if defined(_WIN32)
 #include <time.h>
 #include <sys/timeb.h>
@@ -103,11 +188,16 @@ static void init_sync(void) {
 		exit (-1);
 	}
 #endif
+	sctp_conninput_tls_key = TlsAlloc();
+	if (sctp_conninput_tls_key == TLS_OUT_OF_INDEXES)
+		abort();
 	InitializeConditionVariable(&accept_cond);
 	InitializeCriticalSection(&accept_mtx);
 #else
 	pthread_mutexattr_t mutex_attr;
 
+	if (pthread_key_create(&sctp_conninput_tls_key, NULL) != 0)
+		abort();
 	pthread_mutexattr_init(&mutex_attr);
 #ifdef INVARIANTS
 	pthread_mutexattr_settype(&mutex_attr, PTHREAD_MUTEX_ERRORCHECK);
@@ -2059,7 +2149,11 @@ int userspace_connect(struct socket *so, struct sockaddr *name, int namelen)
 
 void
 usrsctp_close(struct socket *so) {
+	int conninput_defer_started = 0;
+
 	if (so != NULL) {
+		if (sctp_conninput_defer_start() == 0)
+			conninput_defer_started = 1;
 		if (so->so_options & SCTP_SO_ACCEPTCONN) {
 			struct socket *sp;
 
@@ -2079,6 +2173,8 @@ usrsctp_close(struct socket *so) {
 		SOCK_LOCK(so);
 		so_mark_recv_callbacks_closing(so);
 		sorele(so);
+		if (conninput_defer_started)
+			sctp_conninput_drain();
 	}
 }
 
@@ -2171,6 +2267,12 @@ usrsctp_finish(void)
 		return (-1);
 	}
 	sctp_finish();
+#if defined(_WIN32)
+	TlsFree(sctp_conninput_tls_key);
+	sctp_conninput_tls_key = TLS_OUT_OF_INDEXES;
+#else
+	pthread_key_delete(sctp_conninput_tls_key);
+#endif
 #if defined(_WIN32)
 	DeleteConditionVariable(&accept_cond);
 	DeleteCriticalSection(&accept_mtx);
@@ -3388,8 +3490,8 @@ usrsctp_crc32c(void *buffer, size_t length)
 	return (base);
 }
 
-void
-usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bits)
+static void
+sctp_conninput_process(void *addr, const void *buffer, size_t length, uint8_t ecn_bits)
 {
 	struct sockaddr_conn src, dst;
 	struct mbuf *m, *mm;
@@ -3448,6 +3550,58 @@ usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bit
 		sctp_m_freem(m);
 	}
 	return;
+}
+
+void
+usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bits)
+{
+	struct sctp_conninput_state *state;
+	struct sctp_deferred_conninput *packet;
+
+	state = sctp_conninput_get_state();
+	if (state == NULL || state->output_depth == 0) {
+		sctp_conninput_process(addr, buffer, length, ecn_bits);
+		return;
+	}
+	if (length > (size_t)-1 - sizeof(*packet) + 1)
+		return;
+	packet = (struct sctp_deferred_conninput *)malloc(sizeof(*packet) - 1 + length);
+	if (packet == NULL)
+		return;
+	packet->next = NULL;
+	packet->addr = addr;
+	packet->length = length;
+	packet->ecn_bits = ecn_bits;
+	memcpy(packet->data, buffer, length);
+	if (state->tail != NULL)
+		state->tail->next = packet;
+	else
+		state->head = packet;
+	state->tail = packet;
+}
+
+void
+sctp_conninput_drain(void)
+{
+	struct sctp_conninput_state *state;
+	struct sctp_deferred_conninput *packet;
+
+	state = sctp_conninput_get_state();
+	if (state == NULL || state->draining)
+		return;
+	KASSERT(state->output_depth == 0,
+	        ("sctp_conninput_drain: output callback still active"));
+	state->draining = 1;
+	while ((packet = state->head) != NULL) {
+		state->head = packet->next;
+		if (state->head == NULL)
+			state->tail = NULL;
+		sctp_conninput_process(packet->addr, packet->data,
+		                       packet->length, packet->ecn_bits);
+		free(packet);
+	}
+	sctp_conninput_set_state(NULL);
+	free(state);
 }
 
 void usrsctp_handle_timers(uint32_t elapsed_milliseconds)

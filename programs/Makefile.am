@@ -34,6 +34,10 @@ EXTRA_DIST = \
     test_getaddrs.c \
     test_recv_callback_deadlock.c \
     test_forward_tsn_callback_race.c \
+    test_partial_delivery_race.c \
+    test_callback_reentrancy.c \
+    test_close_race.c \
+    test_sync_conninput_reentrancy.c \
     test_libmgmt.c \
     test_timer.c \
     tsctp.c \

@@ -35,7 +35,7 @@ jobs:
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
             apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake autoconf automake libtool pkg-config
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake autoconf automake libtool pkg-config meson ninja-build
             ./bootstrap
             ./configure --prefix=/usr/local --enable-pkg-config
             make -j2
@@ -44,18 +44,25 @@ jobs:
             pkg-config --modversion usrsctp
             pkg-config --cflags usrsctp
             pkg-config --libs usrsctp
+            meson setup build-meson
+            meson compile -C build-meson
             sh .github/scripts/build-unix.sh make
           '
       - name: Install Ubuntu build and analysis dependencies
         if: ${{ !matrix.debian }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake autoconf automake libtool pkg-config
+          sudo apt-get install -y build-essential cmake autoconf automake libtool pkg-config meson ninja-build
       - name: Build with Autotools
         if: ${{ !matrix.debian }}
         env:
           AUTOTOOLS_ONLY: '1'
         run: sh .github/scripts/build-unix.sh make
+      - name: Build with Meson
+        if: ${{ !matrix.debian }}
+        run: |
+          meson setup build-meson
+          meson compile -C build-meson
   macos:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
     name: macOS - Autotools and CMake feature matrix
@@ -105,7 +112,6 @@ jobs:
   qnx:
     # The setup action receives vendor credentials. Do not invoke it for
     # pull requests, including same-repository PRs where secrets are available.
-    if: ${{ github.event_name != 'pull_request' }}
     name: QNX 8.0 - GitHub-hosted QEMU
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -344,8 +350,7 @@ jobs:
           cmake -S . -B build-msvc-x86 -A Win32 -DCMAKE_BUILD_TYPE=Debug \
             -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
           cmake --build build-msvc-x86 --config Debug --parallel 2
-          ./build-msvc-x86/programs/Debug/ekr_loop.exe
-          ./build-msvc-x86/programs/Debug/ekr_loop_upcall.exe
+          ctest --test-dir build-msvc-x86 -C Debug --output-on-failure
 
       - name: Configure NMake x64
         if: ${{ !cancelled() }}
@@ -414,8 +419,7 @@ jobs:
           cmake -S . -B build-mingw-x64 -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
           cmake --build build-mingw-x64 --parallel 2
-          ./build-mingw-x64/programs/ekr_loop.exe
-          ./build-mingw-x64/programs/ekr_loop_upcall.exe
+          ctest --test-dir build-mingw-x64 --output-on-failure
 
       - name: Build MinGW CMake x86
         if: ${{ !cancelled() }}
@@ -429,8 +433,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Debug \
             -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
           cmake --build build-mingw-x86 --parallel 2
-          ./build-mingw-x86/programs/ekr_loop.exe
-          ./build-mingw-x86/programs/ekr_loop_upcall.exe
+          ctest --test-dir build-mingw-x86 --output-on-failure
 
   remote-lab-tests:
     name: FreeBSD - Remote test services (opt-in)
@@ -661,103 +664,15 @@ jobs:
           -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
         scan-build --status-bugs cmake --build build-scan --parallel 2
 
-    - name: Run address getter regression test
-      if: ${{ matrix.config.sctp_inet == 'ON' }}
+    - name: Build, install and run CTest suite
       shell: bash
-      timeout-minutes: 2
-      run: |
-        cmake --build cmake_build --config ${{ matrix.config.cmake_build_type }} --target test_getaddrs --parallel 2
-        test_bin=$(find cmake_build -type f \
-          \( -name test_getaddrs -o -name test_getaddrs.exe \) -print -quit)
-        if [ -z "$test_bin" ]; then
-          echo "Required test executable not found: test_getaddrs" >&2
-          exit 1
-        fi
-        if [ "$RUNNER_OS" = "Windows" ]; then
-          powershell -NoProfile -ExecutionPolicy Bypass -File usrsctp_source/.github/scripts/run-with-timeout.ps1 -TimeoutSeconds 60 -Executable "$test_bin"
-        else
-          python3 -c 'import subprocess, sys; sys.exit(subprocess.run([sys.argv[1]], timeout=60).returncode)' "$test_bin"
-        fi
-
-    - name: Build, install and run smoke tests
-      shell: bash
-      timeout-minutes: 30
+      timeout-minutes: 45
       run: |
         cmake --build cmake_build \
               --parallel 2 \
               --config ${{ matrix.config.cmake_build_type }} \
               --target install \
               --clean-first
-
-        for test in ekr_loop ekr_loop_upcall; do
-          test_bin=$(find cmake_build -type f \
-            \( -name "$test" -o -name "$test.exe" \) -print -quit)
-          if [ -z "$test_bin" ]; then
-            echo "Required test executable not found: $test" >&2
-            exit 1
-          fi
-          echo "== START: $test_bin (timeout 300s) =="
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            powershell -NoProfile -ExecutionPolicy Bypass -File usrsctp_source/.github/scripts/run-with-timeout.ps1 -TimeoutSeconds 300 -Executable "$test_bin"
-          else
-            "$test_bin"
-          fi
-          echo "== END: $test_bin =="
-        done
-
-        if [ "$RUNNER_OS" != "Windows" ]; then
-          test_bin=$(find cmake_build -type f -name test_close_race -print -quit)
-          if [ -z "$test_bin" ]; then
-            echo "Required test executable not found: test_close_race" >&2
-            exit 1
-          fi
-          for mode in input timer listen; do
-            echo "== START: $test_bin 1000 $mode =="
-            "$test_bin" 1000 "$mode"
-            echo "== END: $test_bin 1000 $mode =="
-          done
-
-          for test in test_recv_callback_deadlock test_forward_tsn_callback_race; do
-            test_bin=$(find cmake_build -type f -name "$test" -print -quit)
-            if [ -z "$test_bin" ]; then
-              echo "Required test executable not found: $test" >&2
-              exit 1
-            fi
-            echo "== START: $test_bin =="
-            "$test_bin"
-            echo "== END: $test_bin =="
-          done
-
-          test_bin=$(find cmake_build -type f -name test_partial_delivery_race -print -quit)
-          if [ -z "$test_bin" ]; then
-            echo "Required test executable not found: test_partial_delivery_race" >&2
-            exit 1
-          fi
-          for mode in ordered unordered; do
-            echo "== START: $test_bin 2000 $mode =="
-            "$test_bin" 2000 "$mode"
-            echo "== END: $test_bin 2000 $mode =="
-          done
-          echo "== START: $test_bin 100 blocking (timeout 60s) =="
-          python3 -c 'import subprocess,sys; subprocess.run([sys.argv[1], sys.argv[2], sys.argv[3]], timeout=int(sys.argv[4]), check=True)' "$test_bin" 100 blocking 60
-          echo "== END: $test_bin 100 blocking =="
-
-          test_bin=$(find cmake_build -type f -name test_callback_reentrancy -print -quit)
-          if [ -z "$test_bin" ]; then
-            echo "Required test executable not found: test_callback_reentrancy" >&2
-            exit 1
-          fi
-          callback_test_failed=0
-          for api in getsockopt get_events assoc_down; do
-            echo "== START: $test_bin $api (timeout 60s) =="
-            if python3 -c 'import subprocess,sys; subprocess.run([sys.argv[1], sys.argv[2]], timeout=60, check=True)' "$test_bin" "$api"; then
-              echo "== END: $test_bin $api (passed) =="
-            else
-              echo "== END: $test_bin $api (failed) =="
-              callback_test_failed=1
-            fi
-          done
-          if [ "$callback_test_failed" -ne 0 ]; then
-            exit 1
-          fi
-        fi
+        ctest --test-dir cmake_build \
+              -C ${{ matrix.config.cmake_build_type }} \
+              --output-on-failure

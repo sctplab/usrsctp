@@ -72,6 +72,11 @@ if (sctp_invariants)
 	add_definitions(-DINVARIANTS)
 endif ()
 
+option(sctp_process_level_locks "Enable process-level SCTP locks" 0)
+if (sctp_process_level_locks)
+	add_definitions(-DSCTP_PROCESS_LEVEL_LOCKS)
+endif ()
+
 option(sctp_debug "Provide debug information" 1)
 if (sctp_debug)
 	add_definitions(-DSCTP_DEBUG)

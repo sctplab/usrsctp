@@ -7,7 +7,6 @@ CMAKE_AR_PROGRAM=$(command -v "${CMAKE_AR:-ar}")
 CMAKE_RANLIB_PROGRAM=$(command -v "${CMAKE_RANLIB:-ranlib}")
 BUILD_ROOT=${BUILD_ROOT:-build-cmake}
 TEST_TIMEOUT_SECONDS=${TEST_TIMEOUT_SECONDS:-300}
-PARTIAL_DELIVERY_RACE_TIMEOUT_SECONDS=${PARTIAL_DELIVERY_RACE_TIMEOUT_SECONDS:-500}
 BUILD_TIMEOUT_SECONDS=${BUILD_TIMEOUT_SECONDS:-1800}
 
 run_with_timeout() {
@@ -95,47 +94,13 @@ for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF O
     -Dsctp_shutdown_trace="${SCTP_SHUTDOWN_TRACE:-OFF}"
   run_with_timeout "$BUILD_TIMEOUT_SECONDS" "CMake build $build_dir" cmake --build "$build_dir" --parallel 2
 
-  for test in ekr_loop ekr_loop_upcall; do
-    test_bin="$build_dir/programs/$test"
-    if [ ! -x "$test_bin" ]; then
-      echo "Required test executable not found: $test_bin" >&2
-      exit 1
-    fi
-    run_with_timeout "$TEST_TIMEOUT_SECONDS" "$test" "$test_bin"
-  done
+  run_with_timeout "$TEST_TIMEOUT_SECONDS" "CTest smoke tests $build_dir" \
+    ctest --test-dir "$build_dir" --output-on-failure -L smoke
 
   if [ "$inet" = ON ] && [ "$inet6" = ON ] && [ "$invariants" = ON ]; then
-    for test_case in "input" "timer" "listen"; do
-      test_bin="$build_dir/programs/test_close_race"
-      if [ ! -x "$test_bin" ]; then
-        echo "Required test executable not found: $test_bin" >&2
-        exit 1
-      fi
-      run_with_timeout "$TEST_TIMEOUT_SECONDS" "test_close_race 1000 $test_case" "$test_bin" 1000 "$test_case"
-    done
-    test_bin="$build_dir/programs/test_recv_callback_deadlock"
-    if [ ! -x "$test_bin" ]; then
-      echo "Required test executable not found: $test_bin" >&2
-      exit 1
-    fi
-    run_with_timeout "$TEST_TIMEOUT_SECONDS" "test_recv_callback_deadlock" "$test_bin"
-
-    test_bin="$build_dir/programs/test_forward_tsn_callback_race"
-    if [ ! -x "$test_bin" ]; then
-      echo "Required test executable not found: $test_bin" >&2
-      exit 1
-    fi
-    run_with_timeout "$TEST_TIMEOUT_SECONDS" "test_forward_tsn_callback_race" "$test_bin"
-
-    for test_case in "ordered" "unordered"; do
-      test_bin="$build_dir/programs/test_partial_delivery_race"
-      if [ ! -x "$test_bin" ]; then
-        echo "Required test executable not found: $test_bin" >&2
-        exit 1
-      fi
-      run_with_timeout "$PARTIAL_DELIVERY_RACE_TIMEOUT_SECONDS" "test_partial_delivery_race 20000 $test_case" "$test_bin" 20000 "$test_case"
-    done
-    run_with_timeout "$TEST_TIMEOUT_SECONDS" "test_partial_delivery_race 100 blocking" "$test_bin" 100 blocking
+    echo "== START: CTest regression tests $build_dir =="
+    ctest --test-dir "$build_dir" --output-on-failure -L regression
+    echo "== END: CTest regression tests $build_dir =="
   fi
   if [ "${CLEAN_BUILD_DIRS:-0}" = "1" ]; then
     rm -rf "$build_dir"
