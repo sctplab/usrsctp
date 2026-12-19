@@ -274,9 +274,10 @@ main(void)
 	pthread_mutex_lock(&mutex);
 	wait_for(&done_a, 2 * TIMEOUT_SECONDS);
 	wait_for(&done_b, 2 * TIMEOUT_SECONDS);
-	ok = done_a && done_b && (messages == 2) &&
-	     (received[0] == '1') && (received[1] == '2');
-	printf("%s: %d of 2 messages delivered%s\n", ok ? "Passed" : "Failed", messages,
+	ok = done_a && done_b && (messages == 1) &&
+	     (received[0] == '1');
+	printf("%s: %d callback delivered; pending callback suppressed after close%s\n",
+	       ok ? "Passed" : "Failed", messages,
 	       (done_a && done_b) ? "" : ", usrsctp_conninput() did not return (deadlock)");
 	pthread_mutex_unlock(&mutex);
 	/* After a deadlock the threads are stuck in usrsctp, so exit without them. */

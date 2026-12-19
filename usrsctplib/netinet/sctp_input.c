@@ -3725,14 +3725,15 @@ sctp_reset_in_stream(struct sctp_tcb *stcb, uint32_t number_entries, uint16_t *l
 }
 
 static void
-sctp_reset_out_streams(struct sctp_tcb *stcb, uint32_t number_entries, uint16_t *list)
+sctp_reset_out_streams(struct sctp_tcb *stcb, uint32_t number_entries, const uint8_t *list)
 {
 	uint32_t i;
 	uint16_t temp;
 
 	if (number_entries > 0) {
 		for (i = 0; i < number_entries; i++) {
-			temp = ntohs(list[i]);
+			memcpy(&temp, list + i * sizeof(temp), sizeof(temp));
+			temp = ntohs(temp);
 			if (temp >= stcb->asoc.streamoutcnt) {
 				/* no such stream */
 				continue;
@@ -3750,14 +3751,15 @@ sctp_reset_out_streams(struct sctp_tcb *stcb, uint32_t number_entries, uint16_t 
 }
 
 static void
-sctp_reset_clear_pending(struct sctp_tcb *stcb, uint32_t number_entries, uint16_t *list)
+sctp_reset_clear_pending(struct sctp_tcb *stcb, uint32_t number_entries, const uint8_t *list)
 {
 	uint32_t i;
 	uint16_t temp;
 
 	if (number_entries > 0) {
 		for (i = 0; i < number_entries; i++) {
-			temp = ntohs(list[i]);
+			memcpy(&temp, list + i * sizeof(temp), sizeof(temp));
+			temp = ntohs(temp);
 			if (temp >= stcb->asoc.streamoutcnt) {
 				/* no such stream */
 				continue;
@@ -3866,20 +3868,11 @@ sctp_handle_stream_reset_response(struct sctp_tcb *stcb,
 				req_out_param = (struct sctp_stream_reset_out_request *)req_param;
 				number_entries = (lparam_len - sizeof(struct sctp_stream_reset_out_request)) / sizeof(uint16_t);
 				/*
-				 * The request is packed and may not provide an aligned
-				 * uint16_t array. Copy it into aligned storage before
-				 * passing it to helpers and the notification callback.
+				 * Keep the stream list packed. Its consumers copy each
+				 * entry with memcpy, so no allocation is needed here.
 				 */
-				uint16_t *stream_list = NULL;
-				if (number_entries > 0) {
-					SCTP_MALLOC(stream_list, uint16_t *,
-					            number_entries * sizeof(uint16_t), SCTP_M_STRESET);
-					if (stream_list == NULL) {
-						return (-1);
-					}
-					memcpy(stream_list, (uint8_t *)req_out_param + sizeof(*req_out_param),
-					       number_entries * sizeof(uint16_t));
-				}
+				const uint8_t *stream_list =
+				    (const uint8_t *)req_out_param + sizeof(*req_out_param);
 				asoc->stream_reset_out_is_outstanding = 0;
 				if (asoc->stream_reset_outstanding)
 					asoc->stream_reset_outstanding--;
@@ -3887,7 +3880,7 @@ sctp_handle_stream_reset_response(struct sctp_tcb *stcb,
 					/* do it */
 					sctp_reset_out_streams(stcb, number_entries, stream_list);
 				} else if (action == SCTP_STREAM_RESET_RESULT_DENIED) {
-					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_DENIED_OUT, stcb, number_entries, stream_list, SCTP_SO_NOT_LOCKED);
+					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_DENIED_OUT, stcb, number_entries, (void *)stream_list, SCTP_SO_NOT_LOCKED);
 				} else if (action == SCTP_STREAM_RESET_RESULT_IN_PROGRESS) {
 					/* Set it up so we don't stop retransmitting */
 					asoc->stream_reset_outstanding++;
@@ -3895,13 +3888,10 @@ sctp_handle_stream_reset_response(struct sctp_tcb *stcb,
 					asoc->stream_reset_out_is_outstanding = 1;
 					no_clear = 1;
 				} else {
-					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_FAILED_OUT, stcb, number_entries, stream_list, SCTP_SO_NOT_LOCKED);
+					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_FAILED_OUT, stcb, number_entries, (void *)stream_list, SCTP_SO_NOT_LOCKED);
 				}
 				if (no_clear == 0) {
 					sctp_reset_clear_pending(stcb, number_entries, stream_list);
-				}
-				if (stream_list != NULL) {
-					SCTP_FREE(stream_list, SCTP_M_STRESET);
 				}
 			} else if (type == SCTP_STR_RESET_IN_REQUEST) {
 				req_in_param = (struct sctp_stream_reset_in_request *)req_param;
@@ -3989,7 +3979,7 @@ sctp_handle_stream_reset_response(struct sctp_tcb *stcb,
 					stcb->asoc.sending_seq = ntohl(resp->receivers_next_tsn);
 					stcb->asoc.last_acked_seq = stcb->asoc.cumulative_tsn;
 
-					sctp_reset_out_streams(stcb, 0, (uint16_t *) NULL);
+					sctp_reset_out_streams(stcb, 0, NULL);
 					sctp_reset_in_stream(stcb, 0, (uint16_t *) NULL);
 					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_TSN, stcb, 0, NULL, SCTP_SO_NOT_LOCKED);
 				} else if (action == SCTP_STREAM_RESET_RESULT_DENIED) {
@@ -4121,7 +4111,7 @@ sctp_handle_str_reset_request_tsn(struct sctp_tcb *stcb,
 			asoc->last_sending_seq[0] = asoc->sending_seq;
 			asoc->last_base_tsnsent[1] = asoc->last_base_tsnsent[0];
 			asoc->last_base_tsnsent[0] = asoc->mapping_array_base_tsn;
-			sctp_reset_out_streams(stcb, 0, (uint16_t *) NULL);
+			sctp_reset_out_streams(stcb, 0, NULL);
 			sctp_reset_in_stream(stcb, 0, (uint16_t *) NULL);
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_PERFORMED;
 			sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_TSN, stcb, 0, NULL, SCTP_SO_NOT_LOCKED);

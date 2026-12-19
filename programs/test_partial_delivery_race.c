@@ -166,9 +166,9 @@ open_socket(struct endpoint *ep)
 		perror("usrsctp_socket");
 		exit(EXIT_FAILURE);
 	}
-	if ((ep != &endpoint_b) || !blocking_receive) {
-		usrsctp_set_non_blocking(sock, 1);
-	}
+	/* Keep connection setup non-blocking; packet delivery starts after both
+	 * endpoints have connected. The blocking mode applies only to receive. */
+	usrsctp_set_non_blocking(sock, 1);
 	/* The input thread is stopped before the sockets are closed: abort instead of shutting down */
 	linger.l_onoff = 1;
 	linger.l_linger = 0;
@@ -375,6 +375,11 @@ main(int argc, char *argv[])
 	}
 	if (!established(endpoint_a.sock) || !established(endpoint_b.sock)) {
 		fprintf(stderr, "Association not established\n");
+		return (EXIT_FAILURE);
+	}
+
+	if (blocking_receive && usrsctp_set_non_blocking(endpoint_b.sock, 0) < 0) {
+		perror("usrsctp_set_non_blocking");
 		return (EXIT_FAILURE);
 	}
 

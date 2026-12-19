@@ -1007,8 +1007,13 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t data_size)
 		status.sstat_assoc_id = SCTP_CURRENT_ASSOC;
 		result = usrsctp_getsockopt(socket_client, IPPROTO_SCTP,
 		                            SCTP_STATUS, &status, &status_len);
-		FUZZER_ASSERT(result == 0);
-		FUZZER_ASSERT(status.sstat_state == SCTP_ESTABLISHED);
+		if (result < 0 || status.sstat_state != SCTP_ESTABLISHED) {
+			/* Some fixed-corpus transcripts do not complete the synthetic
+			 * handshake. Do not feed association-scoped options or chunks to
+			 * a socket that has no established association. */
+			usrsctp_close(socket_client);
+			return (0);
+		}
 	}
 
 	/* timer phase 1: drive T3/heartbeat/sack timers deterministically */

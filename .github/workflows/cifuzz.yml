@@ -38,7 +38,9 @@ jobs:
       - name: Build OSS-Fuzz project image and candidate fuzzers
         run: |
           . "$RUNNER_TEMP/oss-fuzz-venv/bin/activate"
-          python "$RUNNER_TEMP/oss-fuzz/infra/helper.py" build_image usrsctp
+          # GitHub Actions has no interactive stdin; answer "no" to the
+          # optional prompt to pull the latest compiler/runtime base images.
+          printf 'n\\n' | python "$RUNNER_TEMP/oss-fuzz/infra/helper.py" build_image usrsctp
           python "$RUNNER_TEMP/oss-fuzz/infra/helper.py" build_fuzzers --sanitizer address usrsctp "$GITHUB_WORKSPACE"
       - name: Validate OSS-Fuzz fuzzers
         run: |

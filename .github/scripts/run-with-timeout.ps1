@@ -9,12 +9,18 @@ param(
 $startProcessParams = @{
     FilePath = $Executable
     PassThru = $true
+    NoNewWindow = $true
 }
 if ($Arguments.Count -gt 0) {
     $startProcessParams.ArgumentList = $Arguments
 }
 
-$process = Start-Process @startProcessParams
+try {
+    $process = Start-Process @startProcessParams -ErrorAction Stop
+} catch {
+    Write-Error "Unable to start process '$Executable': $($_.Exception.Message)"
+    exit 1
+}
 if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
     Write-Error "Timed out after ${TimeoutSeconds}s: $Executable"
     & taskkill.exe /PID $process.Id /T /F | Out-Null

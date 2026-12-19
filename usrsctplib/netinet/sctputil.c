@@ -164,6 +164,25 @@ sctp_dispatch_one_recv_callback_queue(struct sctp_tcb *stcb)
 		if (stcb->recv_callback_head == NULL) {
 			stcb->recv_callback_tail = NULL;
 		}
+		/*
+		 * Serialize callback start with close. Events queued before close
+		 * must not be delivered after close has been requested. Taking the
+		 * socket lock here uses the same TCB-before-socket order as
+		 * sctp_queue_recv_callback().
+		 */
+		SOCK_LOCK(event->so);
+		if (atomic_fetchadd_int(&stcb->recv_callback_inp->recv_callback_closing, 0) != 0) {
+			SOCK_UNLOCK(event->so);
+			SCTP_TCB_UNLOCK(stcb);
+			free(event->buffer);
+			ACCEPT_LOCK();
+			SOCK_LOCK(event->so);
+			sorele(event->so);
+			free(event);
+			SCTP_TCB_LOCK(stcb);
+			continue;
+		}
+		SOCK_UNLOCK(event->so);
 		SCTP_TCB_UNLOCK(stcb);
 
 		/* No SCTP locks are held while application code runs. */
@@ -2138,8 +2157,7 @@ sctp_timeout_handler(void *t)
 #endif
 		sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_T3, SCTP_SO_NOT_LOCKED);
 		did_output = true;
-		if ((stcb->asoc.num_send_timers_up == 0) &&
-		    (stcb->asoc.sent_queue_cnt > 0)) {
+		if (stcb->asoc.sent_queue_cnt > 0) {
 			struct sctp_tmit_chunk *chk;
 
 			/*
@@ -2147,6 +2165,8 @@ sctp_timeout_handler(void *t)
 			 * somewhere but no timers running something is
 			 * wrong... so we start a timer on the first chunk
 			 * on the send queue on whatever net it is sent to.
+			 * Don't rely on num_send_timers_up here, since it can drift
+			 * above zero. Starting an already pending timer is a no-op.
 			 */
 			TAILQ_FOREACH(chk, &stcb->asoc.sent_queue, sctp_next) {
 				if (chk->whoTo != NULL) {
@@ -4361,7 +4381,7 @@ sctp_notify_stream_reset_tsn(struct sctp_tcb *stcb, int flag, int so_locked)
 
 static void
 sctp_notify_stream_reset(struct sctp_tcb *stcb,
-                         int number_entries, uint16_t *list, int flag, int so_locked)
+                         int number_entries, const uint8_t *list, int flag, int so_locked)
 {
 	struct mbuf *m_notify;
 	struct sctp_queued_to_read *control;
@@ -4398,7 +4418,10 @@ sctp_notify_stream_reset(struct sctp_tcb *stcb,
 		int i;
 
 		for (i = 0; i < number_entries; i++) {
-			strreset->strreset_stream_list[i] = ntohs(list[i]);
+			uint16_t stream_id;
+
+			memcpy(&stream_id, list + i * sizeof(stream_id), sizeof(stream_id));
+			strreset->strreset_stream_list[i] = ntohs(stream_id);
 		}
 	}
 	SCTP_BUF_LEN(m_notify) = len;
@@ -4627,25 +4650,25 @@ sctp_ulp_notify(uint32_t notification, struct sctp_tcb *stcb,
 		}
 		break;
 	case SCTP_NOTIFY_STR_RESET_SEND:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data), SCTP_STREAM_RESET_OUTGOING_SSN, so_locked);
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data), SCTP_STREAM_RESET_OUTGOING_SSN, so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_RECV:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data), SCTP_STREAM_RESET_INCOMING, so_locked);
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data), SCTP_STREAM_RESET_INCOMING, so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_FAILED_OUT:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data),
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data),
 		                         (SCTP_STREAM_RESET_OUTGOING_SSN|SCTP_STREAM_RESET_FAILED), so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_DENIED_OUT:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data),
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data),
 		                         (SCTP_STREAM_RESET_OUTGOING_SSN|SCTP_STREAM_RESET_DENIED), so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_FAILED_IN:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data),
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data),
 		                         (SCTP_STREAM_RESET_INCOMING|SCTP_STREAM_RESET_FAILED), so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_DENIED_IN:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data),
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data),
 		                         (SCTP_STREAM_RESET_INCOMING|SCTP_STREAM_RESET_DENIED), so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_ADD:
