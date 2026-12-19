@@ -74,6 +74,12 @@
 #if defined(__Userspace__) && defined(INET6)
 #include <netinet6/sctp6_var.h>
 #endif
+#if defined(__Userspace__) && defined(INET6)
+struct sctp_route_in6 {
+	sctp_rtentry_t *ro_rt;
+	struct sockaddr_in6 ro_dst;
+};
+#endif
 #if defined(_WIN32) && defined(__MINGW32__)
 #include <minmax.h>
 #endif
@@ -3557,9 +3563,9 @@ sctp_find_cmsg(int c_type, void *data, struct mbuf *control, size_t cpsize)
 #else
 	struct cmsghdr cmh;
 #endif
-	struct sctp_sndinfo sndinfo;
+	struct sctp_sndinfo sndinfo = { 0 };
 	struct sctp_prinfo prinfo;
-	struct sctp_authinfo authinfo;
+	struct sctp_authinfo authinfo = { 0 };
 	int tot_len, rem_len, cmsg_data_len, cmsg_data_off, off;
 	bool found;
 
@@ -4513,7 +4519,11 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 	{
 		uint32_t flowlabel, flowinfo;
 		struct ip6_hdr *ip6h;
+#if defined(__Userspace__)
+		struct sctp_route_in6 ip6route;
+#else
 		struct route_in6 ip6route;
+#endif
 #if !defined(__Userspace__)
 		struct ifnet *ifp;
 #endif
@@ -13567,10 +13577,10 @@ sctp_lower_sosend(struct socket *so,
 #endif
 	struct timeval now;
 	struct sctp_block_entry be;
-	struct sctp_inpcb *inp;
+	struct sctp_inpcb *inp = NULL;
 	struct sctp_tcb *stcb = NULL;
 	struct sctp_nets *net;
-	struct sctp_association *asoc;
+	struct sctp_association *asoc = NULL;
 	struct sctp_inpcb *t_inp;
 	struct sctp_nonpad_sndrcvinfo *sndrcvninfo;
 	ssize_t sndlen = 0, max_len, local_add_more;

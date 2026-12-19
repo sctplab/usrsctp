@@ -95,6 +95,9 @@ handle_packets(void *arg)
 		pthread_testcancel();
 #endif
 		length = recv(*fdp, buf, MAX_PACKET_SIZE, 0);
+		if (length <= 0) {
+			break;
+		}
 		if (length > 0) {
 			if ((dump_buf = usrsctp_dumppacket(buf, (size_t)length, SCTP_DUMP_INBOUND)) != NULL) {
 				//debug_printf_clean("%s\n", dump_buf);
@@ -686,7 +689,14 @@ main(int argc, char *argv[])
 #endif
 	}
 	free(line);
-	usrsctp_shutdown(s_c, SHUT_WR);
+	if (usrsctp_shutdown(s_c, SHUT_WR) < 0) {
+		perror("usrsctp_shutdown client");
+		exit(EXIT_FAILURE);
+	}
+	if (usrsctp_shutdown(s_s, SHUT_WR) < 0) {
+		perror("usrsctp_shutdown server");
+		exit(EXIT_FAILURE);
+	}
 
 	while (usrsctp_finish() != 0) {
 		debug_printf("Waiting for usrsctp_finish()\n");
@@ -711,10 +721,22 @@ main(int argc, char *argv[])
 	}
 	WSACleanup();
 #else
-	pthread_cancel(tid_c);
-	pthread_join(tid_c, NULL);
-	pthread_cancel(tid_s);
-	pthread_join(tid_s, NULL);
+	if (shutdown(fd_c, SHUT_RD) < 0) {
+		perror("shutdown client UDP socket");
+		exit(EXIT_FAILURE);
+	}
+	if (shutdown(fd_s, SHUT_RD) < 0) {
+		perror("shutdown server UDP socket");
+		exit(EXIT_FAILURE);
+	}
+	if ((rc = pthread_join(tid_c, NULL)) != 0) {
+		debug_printf("pthread_join tid_c: %s\n", strerror(rc));
+		exit(EXIT_FAILURE);
+	}
+	if ((rc = pthread_join(tid_s, NULL)) != 0) {
+		debug_printf("pthread_join tid_s: %s\n", strerror(rc));
+		exit(EXIT_FAILURE);
+	}
 	if (close(fd_c) < 0) {
 		perror("close");
 		exit(EXIT_FAILURE);

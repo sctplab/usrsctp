@@ -67,6 +67,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 #include <arpa/inet.h>
 #include <usrsctp.h>
 #include "programs_helper.h"
@@ -99,6 +100,23 @@ static struct endpoint endpoint_a, endpoint_b;
 static struct packet abort_packet;
 static atomic_int arrived;
 static unsigned int abort_delay, close_delay;
+static int close_race_trace_enabled;
+
+static void
+close_race_trace(const char *event, unsigned int iteration, const struct socket *sock, int detail)
+{
+	struct timespec ts;
+
+	if (!close_race_trace_enabled) {
+		return;
+	}
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	fprintf(stderr,
+	    "CLOSE_RACE event=%s iteration=%u time=%lld.%09ld thread=%lu socket=%p detail=%d\n",
+	    event, iteration, (long long)ts.tv_sec, ts.tv_nsec,
+	    (unsigned long)pthread_self(), (const void *)sock, detail);
+}
+
 
 /* Each endpoint uses its own address for both ends, so addr is the sender */
 static int
@@ -330,18 +348,23 @@ static int
 run_listen(unsigned int i)
 {
 	struct socket *clients[LISTEN_CLIENTS];
-	int k, round;
+	int k, round, delay_us;
 	uint16_t port = (uint16_t)(BASE_PORT + i);
 
 	discard(&endpoint_a);
 	discard(&endpoint_b);
+	close_race_trace("iteration-start", i, NULL, LISTEN_CLIENTS);
 	endpoint_b.sock = open_socket(&endpoint_b, port, 0);
+	close_race_trace("listener-created", i, endpoint_b.sock, port);
 	if (usrsctp_listen(endpoint_b.sock, LISTEN_CLIENTS) < 0) {
 		perror("usrsctp_listen");
+		close_race_trace("listen-failed", i, endpoint_b.sock, errno);
 		return (-1);
 	}
+	close_race_trace("listener-listening", i, endpoint_b.sock, LISTEN_CLIENTS);
 	for (k = 0; k < LISTEN_CLIENTS; k++) {
 		clients[k] = open_socket(&endpoint_a, 0, port);
+		close_race_trace("client-created", i, clients[k], k);
 	}
 	/* Heartbeats start as soon as an association is up, so don't wait for silence */
 	for (round = 0; round < 10000; round++) {
@@ -356,19 +379,28 @@ run_listen(unsigned int i)
 	}
 	if (k < LISTEN_CLIENTS) {
 		fprintf(stderr, "Iteration %u: association %d not established\n", i, k);
+		close_race_trace("association-establishment-failed", i, endpoint_b.sock, k);
 		return (-1);
 	}
+	close_race_trace("all-associations-established", i, endpoint_b.sock, round);
 
 	/*
 	 * The connections are never accepted, and nothing is delivered from
 	 * now on, so their heartbeats are never answered. Timer ticks are
 	 * 10 ms: close at an offset that cycles through 15 to 35 ms.
 	 */
-	usleep(15000 + (i * 317) % 20000);
+	delay_us = 15000 + (i * 317) % 20000;
+	close_race_trace("before-listener-close-delay", i, endpoint_b.sock, delay_us);
+	usleep((useconds_t)delay_us);
+	close_race_trace("before-listener-close", i, endpoint_b.sock, k);
 	usrsctp_close(endpoint_b.sock);
+	close_race_trace("after-listener-close", i, endpoint_b.sock, k);
 	for (k = 0; k < LISTEN_CLIENTS; k++) {
+		close_race_trace("before-client-close", i, clients[k], k);
 		usrsctp_close(clients[k]);
+		close_race_trace("after-client-close", i, clients[k], k);
 	}
+	close_race_trace("iteration-end", i, NULL, 0);
 	return (0);
 }
 
@@ -389,6 +421,7 @@ main(int argc, char *argv[])
 	int ms, rc;
 
 	setvbuf(stdout, NULL, _IONBF, 0);
+	close_race_trace_enabled = (getenv("SCTP_CLOSE_RACE_TRACE") != NULL);
 	if (argc > 3) {
 		usage(argv[0]);
 	}
@@ -438,6 +471,7 @@ main(int argc, char *argv[])
 	usrsctp_register_address(&endpoint_b);
 
 	for (i = 0; i < iterations; i++) {
+		close_race_trace("iteration-dispatch", i, NULL, mode);
 		if ((mode == MODE_LISTEN ? run_listen(i) : run_pair(i, mode)) < 0) {
 			return (EXIT_FAILURE);
 		}

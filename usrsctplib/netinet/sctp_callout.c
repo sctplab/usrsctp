@@ -57,6 +57,17 @@
 #endif
 #include <netinet/sctputil.h>
 
+#if defined(SCTP_TIMER_TRACE) && defined(__Userspace__)
+#define SCTP_CALLOUT_TRACE(event, c, next) \
+	fprintf(stderr, "SCTP_CALLOUT event=%s tid=%llu callout=%p queue=%p head=%p next=%p arg=%p flags=0x%x time=%u\n", \
+	        event, (unsigned long long)pthread_self(), (void *)(c), \
+	        (void *)&SCTP_BASE_INFO(callqueue), \
+	        (void *)TAILQ_FIRST(&SCTP_BASE_INFO(callqueue)), (void *)(next), \
+	        (c)->c_arg, (c)->c_flags, (c)->c_time)
+#else
+#define SCTP_CALLOUT_TRACE(event, c, next) ((void)0)
+#endif
+
 /*
  * Callout/Timer routines for OS that doesn't have them
  */
@@ -102,6 +113,7 @@ sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
 	/* check to see if we're rescheduling a timer */
 	if (c->c_flags & SCTP_CALLOUT_PENDING) {
 		ret = 1;
+		SCTP_CALLOUT_TRACE("reschedule-remove", c, TAILQ_NEXT(c, tqe));
 		if (c == sctp_os_timer_next) {
 			sctp_os_timer_next = TAILQ_NEXT(c, tqe);
 		}
@@ -126,6 +138,7 @@ sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
 	c->c_func = ftn;
 	c->c_time = ticks + to_ticks;
 	TAILQ_INSERT_TAIL(&SCTP_BASE_INFO(callqueue), c, tqe);
+	SCTP_CALLOUT_TRACE("start-inserted", c, TAILQ_NEXT(c, tqe));
 	SCTP_TIMERQ_UNLOCK();
 	return (ret);
 }
@@ -138,11 +151,13 @@ sctp_os_timer_stop(sctp_os_timer_t *c)
 	 * Don't attempt to delete a callout that's not on the queue.
 	 */
 	if ((c->c_flags & SCTP_CALLOUT_PENDING) == 0) {
+		SCTP_CALLOUT_TRACE("stop-not-pending", c, NULL);
 		c->c_flags &= ~SCTP_CALLOUT_ACTIVE;
 		SCTP_TIMERQ_UNLOCK();
 		return (0);
 	}
 	c->c_flags &= ~(SCTP_CALLOUT_ACTIVE | SCTP_CALLOUT_PENDING);
+	SCTP_CALLOUT_TRACE("stop-remove", c, TAILQ_NEXT(c, tqe));
 	if (c == sctp_os_timer_next) {
 		sctp_os_timer_next = TAILQ_NEXT(c, tqe);
 	}
@@ -165,13 +180,18 @@ sctp_handle_tick(uint32_t elapsed_ticks)
 	while (c) {
 		if (SCTP_UINT32_GE(ticks, c->c_time)) {
 			sctp_os_timer_next = TAILQ_NEXT(c, tqe);
+			SCTP_CALLOUT_TRACE("fire-remove", c, sctp_os_timer_next);
 			TAILQ_REMOVE(&SCTP_BASE_INFO(callqueue), c, tqe);
 			c_func = c->c_func;
 			c_arg = c->c_arg;
 			c->c_flags &= ~SCTP_CALLOUT_PENDING;
+			SCTP_CALLOUT_TRACE("fire", c, sctp_os_timer_next);
 			SCTP_TIMERQ_UNLOCK();
 			c_func(c_arg);
 			SCTP_TIMERQ_LOCK();
+			#if defined(SCTP_TIMER_TRACE) && defined(__Userspace__)
+			fprintf(stderr, "SCTP_CALLOUT event=callback-return tid=%llu callout=%p next=%p\n", (unsigned long long)pthread_self(), (void *)c, (void *)sctp_os_timer_next);
+#endif
 			c = sctp_os_timer_next;
 		} else {
 			c = TAILQ_NEXT(c, tqe);

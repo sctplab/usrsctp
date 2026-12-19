@@ -33,6 +33,18 @@
 #include <string.h>
 #include <stdarg.h>
 #include <assert.h>
+#if defined(SCTP_FUZZ_TRACE)
+#include <pthread.h>
+#include <stdio.h>
+static unsigned long long sctp_fuzz_upcall_sequence;
+#define SCTP_FUZZ_TRACE_UPCALL(event, call_id, sock, events, result) \
+	fprintf(stderr, "SCTP_UPCALL seq=%llu call=%llu tid=%llu event=%s socket=%p events=%d result=%zd\n", \
+	        (unsigned long long)__sync_add_and_fetch(&sctp_fuzz_upcall_sequence, 1), \
+	        (unsigned long long)(call_id), (unsigned long long)pthread_self(), \
+	        (event), (void *)(sock), (events), (ssize_t)(result))
+#else
+#define SCTP_FUZZ_TRACE_UPCALL(event, call_id, sock, events, result) ((void)(call_id))
+#endif
 #include <usrsctp.h>
 #include "../programs/programs_helper.h"
 
@@ -97,8 +109,18 @@ conn_output(void *addr, void *buf, size_t length, uint8_t tos, uint8_t set_df)
 static void
 handle_upcall(struct socket *sock, void *arg, int flgs)
 {
+#if defined(SCTP_FUZZ_TRACE)
+	static unsigned long long call_sequence;
+	unsigned long long call_id = __sync_add_and_fetch(&call_sequence, 1);
+#else
+	unsigned long long call_id = 0;
+#endif
+	int events;
+
+	SCTP_FUZZ_TRACE_UPCALL("enter", call_id, sock, 0, 0);
 	fuzzer_printf("handle_upcall()\n");
-	int events = usrsctp_get_events(sock);
+	events = usrsctp_get_events(sock);
+	SCTP_FUZZ_TRACE_UPCALL("events", call_id, sock, events, 0);
 
 	while (events & SCTP_EVENT_READ) {
 		struct sctp_recvv_rn rn;
@@ -110,7 +132,9 @@ handle_upcall(struct socket *sock, void *arg, int flgs)
 		unsigned int infotype = 0;
 		socklen_t infolen = sizeof(struct sctp_recvv_rn);
 		memset(&rn, 0, sizeof(struct sctp_recvv_rn));
+		SCTP_FUZZ_TRACE_UPCALL("recvv-before", call_id, sock, events, 0);
 		n = usrsctp_recvv(sock, buf, BUFFER_SIZE, (struct sockaddr *) &addr, &len, (void *)&rn, &infolen, &infotype, &flags);
+		SCTP_FUZZ_TRACE_UPCALL("recvv-after", call_id, sock, events, n);
 		fuzzer_printf("usrsctp_recvv() - returned %zd\n", n);
 
 		if (flags & MSG_NOTIFICATION) {
@@ -129,7 +153,9 @@ handle_upcall(struct socket *sock, void *arg, int flgs)
 		}
 
 		events = usrsctp_get_events(sock);
+		SCTP_FUZZ_TRACE_UPCALL("events", call_id, sock, events, n);
 	}
+	SCTP_FUZZ_TRACE_UPCALL("exit", call_id, sock, events, 0);
 }
 
 

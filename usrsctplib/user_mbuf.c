@@ -50,6 +50,23 @@
 #include "user_atomic.h"
 #include "netinet/sctp_pcb.h"
 
+#if defined(SCTP_FUZZ_TRACE)
+#include <pthread.h>
+static unsigned long long sctp_fuzz_mbuf_sequence;
+#define SCTP_FUZZ_TRACE_MBUF(event, mbuf) \
+	do { \
+		if ((mbuf) != NULL) { \
+			fprintf(stderr, "SCTP_MBUF_LIFETIME seq=%llu tid=%llu event=%s mbuf=%p data=%p next=%p len=%d flags=0x%x\n", \
+			        (unsigned long long)__sync_add_and_fetch(&sctp_fuzz_mbuf_sequence, 1), \
+			        (unsigned long long)pthread_self(), event, (void *)(mbuf), \
+			        (void *)(mbuf)->m_data, (void *)(mbuf)->m_next, \
+			        (mbuf)->m_len, (unsigned int)(mbuf)->m_flags); \
+		} \
+	} while (0)
+#else
+#define SCTP_FUZZ_TRACE_MBUF(event, mbuf) ((void)0)
+#endif
+
 #define KIPC_MAX_LINKHDR        4       /* int: max length of link header (see sys/sysclt.h) */
 #define KIPC_MAX_PROTOHDR	5	/* int: max length of network header (see sys/sysclt.h)*/
 int max_linkhdr = KIPC_MAX_LINKHDR;
@@ -144,6 +161,7 @@ m_get(int how, short type)
 #endif
 
 	}
+	SCTP_FUZZ_TRACE_MBUF("alloc", mret);
 	return mret;
 }
 
@@ -182,6 +200,7 @@ m_gethdr(int how, short type)
 		mbuf_constructor_dup(mret, M_PKTHDR, type);
 #endif
 	}
+	SCTP_FUZZ_TRACE_MBUF("alloc-header", mret);
 	return mret;
 }
 
@@ -192,6 +211,7 @@ m_free(struct mbuf *m)
 
 	struct mbuf *n = m->m_next;
 
+	SCTP_FUZZ_TRACE_MBUF("free", m);
 	if (m->m_flags & M_EXT)
 		mb_free_ext(m);
 	else if ((m->m_flags & M_NOFREE) == 0) {
@@ -1180,7 +1200,7 @@ nospace:
 int
 m_tag_copy_chain(struct mbuf *to, struct mbuf *from, int how)
 {
-	struct m_tag *p, *t, *tprev = NULL;
+	struct m_tag *p = NULL, *t, *tprev = NULL;
 
 	KASSERT(to && from, ("m_tag_copy_chain: null argument, to %p from %p", (void *)to, (void *)from));
 	m_tag_delete_chain(to, NULL);
@@ -1243,6 +1263,7 @@ m_tag_alloc(uint32_t cookie, int type, int len, int wait)
 	t = malloc(len + sizeof(struct m_tag));
 	if (t == NULL)
 		return NULL;
+	memset(t, 0, sizeof(*t));
 	m_tag_setup(t, cookie, type, len);
 	t->m_tag_free = m_tag_free_default;
 	return t;

@@ -48,7 +48,7 @@ extern struct pr_usrreqs sctp_usrreqs;
 #endif
 
 #define sctp_feature_on(inp, feature)  (inp->sctp_features |= feature)
-#define sctp_feature_off(inp, feature) (inp->sctp_features &= ~feature)
+#define sctp_feature_off(inp, feature) (inp->sctp_features &= ~((uint64_t)(feature)))
 #define sctp_is_feature_on(inp, feature) ((inp->sctp_features & feature) == feature)
 #define sctp_is_feature_off(inp, feature) ((inp->sctp_features & feature) == 0)
 
@@ -61,9 +61,9 @@ extern struct pr_usrreqs sctp_usrreqs;
 }
 #define sctp_stcb_feature_off(inp, stcb, feature) {\
 	if (stcb) { \
-		stcb->asoc.sctp_features &= ~feature; \
+		stcb->asoc.sctp_features &= ~((uint64_t)(feature)); \
 	} else if (inp) { \
-		inp->sctp_features &= ~feature; \
+		inp->sctp_features &= ~((uint64_t)(feature)); \
 	} \
 }
 #define sctp_stcb_is_feature_on(inp, stcb, feature) \

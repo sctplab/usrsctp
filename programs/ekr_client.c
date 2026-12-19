@@ -80,6 +80,9 @@ handle_packets(void *arg)
 		pthread_testcancel();
 #endif
 		length = recv(*fdp, buf, MAX_PACKET_SIZE, 0);
+		if (length <= 0) {
+			break;
+		}
 		if (length > 0) {
 			if ((dump_buf = usrsctp_dumppacket(buf, (size_t)length, SCTP_DUMP_INBOUND)) != NULL) {
 				fprintf(stderr, "%s", dump_buf);
@@ -309,8 +312,12 @@ main(int argc, char *argv[])
 	}
 	WSACleanup();
 #else
-	pthread_cancel(tid);
-	pthread_join(tid, NULL);
+	if (shutdown(fd, SHUT_RD) < 0) {
+		perror("shutdown UDP socket");
+	}
+	if ((rc = pthread_join(tid, NULL)) != 0) {
+		fprintf(stderr, "pthread_join: %s\n", strerror(rc));
+	}
 	if (close(fd) < 0) {
 		perror("close");
 	}

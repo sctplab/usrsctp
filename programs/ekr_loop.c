@@ -89,6 +89,9 @@ handle_packets(void *arg)
 		pthread_testcancel();
 #endif
 		length = recv(*fdp, buf, MAX_PACKET_SIZE, 0);
+		if (length <= 0) {
+			break;
+		}
 		if (length > 0) {
 			if ((dump_buf = usrsctp_dumppacket(buf, (size_t)length, SCTP_DUMP_INBOUND)) != NULL) {
 				/* debug_printf_clean("%s", dump_buf); */
@@ -181,9 +184,17 @@ receive_cb(struct socket *sock, union sctp_sockstore addr, void *data,
 		}
 		free(data);
 	} else {
+#ifndef _WIN32
+		debug_printf_clean("EKR_LOOP EOF callback thread=%llu sock=%p address=%p\n",
+		                   (unsigned long long)pthread_self(), (void *)sock, ulp_info);
+#else
+		debug_printf_clean("EKR_LOOP EOF callback thread=%lu sock=%p address=%p\n",
+		                   (unsigned long)GetCurrentThreadId(), (void *)sock, ulp_info);
+#endif
 		usrsctp_deregister_address(ulp_info);
 		usrsctp_close(sock);
-	}
+		debug_printf_clean("EKR_LOOP EOF close returned sock=%p\n", (void *)sock);
+}
 	return (1);
 }
 
@@ -625,8 +636,19 @@ main(int argc, char *argv[])
 #endif
 	}
 	free(line);
-	usrsctp_shutdown(s_c, SHUT_WR);
+	debug_printf_clean("EKR_LOOP shutdown begin client=%p server=%p listener=%p\n",
+	                   (void *)s_c, (void *)s_s, (void *)s_l);
+	if (usrsctp_shutdown(s_c, SHUT_WR) < 0) {
+		perror("usrsctp_shutdown client");
+		exit(EXIT_FAILURE);
+	}
+	debug_printf_clean("EKR_LOOP client SHUT_WR completed\n");
+	if (usrsctp_shutdown(s_s, SHUT_WR) < 0) {
+		perror("usrsctp_shutdown server");
+		exit(EXIT_FAILURE);
+	}
 
+	debug_printf_clean("EKR_LOOP server SHUT_WR completed; entering finish loop\n");
 	while (usrsctp_finish() != 0) {
 		debug_printf("Waiting for usrsctp_finish()\n");
 #ifdef _WIN32
@@ -650,10 +672,29 @@ main(int argc, char *argv[])
 	}
 	WSACleanup();
 #else
-	pthread_cancel(tid_c);
-	pthread_join(tid_c, NULL);
-	pthread_cancel(tid_s);
-	pthread_join(tid_s, NULL);
+	/*
+	 * Stop the UDP readers before joining them. pthread_cancel() does not
+	 * reliably wake a thread blocked in recv() on all BSD platforms.
+	 */
+	debug_printf_clean("EKR_LOOP stopping UDP readers\\n");
+	if (shutdown(fd_c, SHUT_RD) < 0) {
+		perror("shutdown client UDP socket");
+		exit(EXIT_FAILURE);
+	}
+	if (shutdown(fd_s, SHUT_RD) < 0) {
+		perror("shutdown server UDP socket");
+		exit(EXIT_FAILURE);
+	}
+	debug_printf_clean("EKR_LOOP UDP readers shut down; joining threads\\n");
+	if ((rc = pthread_join(tid_c, NULL)) != 0) {
+		debug_printf_clean("pthread_join tid_c: %s\\n", strerror(rc));
+		exit(EXIT_FAILURE);
+	}
+	if ((rc = pthread_join(tid_s, NULL)) != 0) {
+		debug_printf_clean("pthread_join tid_s: %s\\n", strerror(rc));
+		exit(EXIT_FAILURE);
+	}
+	debug_printf_clean("EKR_LOOP UDP reader threads joined\\n");
 	if (close(fd_c) < 0) {
 		perror("close");
 		exit(EXIT_FAILURE);

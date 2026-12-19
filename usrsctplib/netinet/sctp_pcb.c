@@ -1322,7 +1322,7 @@ sctp_findassociation_ep_addr(struct sctp_inpcb **inp_p, struct sockaddr *remote,
 	struct sctp_inpcb *inp;
 	struct sctp_tcb *stcb = NULL;
 	struct sctp_nets *net;
-	uint16_t rport;
+	uint16_t rport = 0;
 
 	inp = *inp_p;
 	switch (remote->sa_family) {
@@ -3423,7 +3423,7 @@ sctp_inpcb_bind_locked(struct sctp_inpcb *inp, struct sockaddr *addr,
 			}
 		}
 	} else {
-		uint16_t first, last, candidate;
+		uint16_t first = 0, last = 0, candidate;
 		uint16_t count;
 
 #if defined(__Userspace__)
