@@ -62,6 +62,65 @@
 static uint8_t crc32c_offloading = 0;
 
 #ifdef _WIN32
+static CRITICAL_SECTION shutdown_lock;
+static void shutdown_state_init(void) { InitializeCriticalSection(&shutdown_lock); }
+static void shutdown_state_lock(void) { EnterCriticalSection(&shutdown_lock); }
+static void shutdown_state_unlock(void) { LeaveCriticalSection(&shutdown_lock); }
+#else
+static pthread_mutex_t shutdown_lock = PTHREAD_MUTEX_INITIALIZER;
+static void shutdown_state_init(void) { }
+static void shutdown_state_lock(void) { pthread_mutex_lock(&shutdown_lock); }
+static void shutdown_state_unlock(void) { pthread_mutex_unlock(&shutdown_lock); }
+#endif
+static int shutdown_complete_client;
+static int shutdown_complete_server;
+static struct socket *shutdown_client_socket;
+static struct socket *shutdown_server_socket;
+
+static int
+enable_shutdown_notifications(struct socket *sock)
+{
+	struct sctp_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.se_assoc_id = 0;
+	event.se_type = SCTP_ASSOC_CHANGE;
+	event.se_on = 1;
+	return (usrsctp_setsockopt(sock, IPPROTO_SCTP, SCTP_EVENT,
+	                           &event, sizeof(event)));
+}
+
+static int
+wait_for_shutdown_complete(struct socket *sock, int client, const char *name)
+{
+	int i, complete;
+
+	for (i = 0; i < 30; i++) {
+		shutdown_state_lock();
+		complete = client ? shutdown_complete_client : shutdown_complete_server;
+		shutdown_state_unlock();
+		if (complete) {
+			debug_printf_clean("EKR_LOOP %s SCTP shutdown completed\n", name);
+			return (0);
+		}
+#ifdef _WIN32
+		Sleep(1000);
+#else
+		sleep(1);
+#endif
+	}
+	shutdown_state_lock();
+	complete = client ? shutdown_complete_client : shutdown_complete_server;
+	shutdown_state_unlock();
+	if (!complete) {
+		debug_printf_clean("EKR_LOOP timed out waiting for %s SCTP shutdown completion (socket %p)\n",
+		                   name, (void *)sock);
+		return (-1);
+	}
+	return (0);
+}
+
+#ifdef _WIN32
 static DWORD WINAPI
 #else
 static void *
@@ -169,7 +228,23 @@ receive_cb(struct socket *sock, union sctp_sockstore addr, void *data,
 {
 	debug_printf("MSG RCV: %p received on sock = %p.\n", data, (void *)sock);
 	if (data) {
-		if ((flags & MSG_NOTIFICATION) == 0) {
+		if (flags & MSG_NOTIFICATION) {
+			union sctp_notification *notification = (union sctp_notification *)data;
+
+			if ((size_t)datalen >= sizeof(struct sctp_assoc_change) &&
+			    notification->sn_header.sn_type == SCTP_ASSOC_CHANGE &&
+			    notification->sn_assoc_change.sac_state == SCTP_SHUTDOWN_COMP) {
+				shutdown_state_lock();
+				if (sock == shutdown_client_socket) {
+					shutdown_complete_client = 1;
+				} else if (sock == shutdown_server_socket) {
+					shutdown_complete_server = 1;
+				}
+				shutdown_state_unlock();
+				debug_printf_clean("EKR_LOOP SCTP_SHUTDOWN_COMP received on socket %p\n", (void *)sock);
+			}
+		} else {
+
 			debug_printf("MSG RCV: length %d, addr %p:%u, stream %u, SSN %u, TSN %u, PPID %u, context %u, %s%s.\n",
 			       (int)datalen,
 			       addr.sconn.sconn_addr,
@@ -373,6 +448,7 @@ main(int argc, char *argv[])
 		exit (EXIT_FAILURE);
 	}
 #endif
+	shutdown_state_init();
 	usrsctp_init(0, conn_output, debug_printf_stack);
 
 #ifdef SCTP_DEBUG
@@ -483,6 +559,11 @@ main(int argc, char *argv[])
 		perror("usrsctp_socket");
 		exit(EXIT_FAILURE);
 	}
+	shutdown_client_socket = s_c;
+	if (enable_shutdown_notifications(s_c) < 0) {
+		perror("enable client SCTP shutdown notifications");
+		exit(EXIT_FAILURE);
+	}
 	opt_len = (socklen_t)sizeof(int);
 	cur_buf_size = 0;
 	if (usrsctp_getsockopt(s_c, SOL_SOCKET, SO_SNDBUF, &cur_buf_size, &opt_len) < 0) {
@@ -581,6 +662,11 @@ main(int argc, char *argv[])
 		perror("usrsctp_accept");
 		exit(EXIT_FAILURE);
 	}
+	shutdown_server_socket = s_s;
+	if (enable_shutdown_notifications(s_s) < 0) {
+		perror("enable server SCTP shutdown notifications");
+		exit(EXIT_FAILURE);
+	}
 	usrsctp_close(s_l);
 	print_addresses(s_s);
 
@@ -625,16 +711,26 @@ main(int argc, char *argv[])
 #endif
 	}
 	free(line);
+	/*
+	 * Wait for each association's SCTP shutdown-complete notification before
+	 * closing its socket.  SHUT_WR only initiates the handshake.
+	 */
 	if (usrsctp_shutdown(s_c, SHUT_WR) < 0) {
 		perror("usrsctp_shutdown client");
 		exit(EXIT_FAILURE);
 	}
-	debug_printf_clean("EKR_LOOP client SHUT_WR completed\n");
-	if (usrsctp_shutdown(s_s, SHUT_WR) < 0) {
-		perror("usrsctp_shutdown server");
+	debug_printf_clean("EKR_LOOP client SHUT_WR initiated\n");
+	if (wait_for_shutdown_complete(s_c, 1, "client") < 0) {
 		exit(EXIT_FAILURE);
 	}
-	debug_printf_clean("EKR_LOOP server SHUT_WR completed; entering finish loop\n");
+	/*
+	 * The peer completes its side of the graceful shutdown in response to
+	 * the client's SHUT_WR.  Do not issue a second SHUT_WR on an association
+	 * that has already reported SCTP_SHUTDOWN_COMP.
+	 */
+	if (wait_for_shutdown_complete(s_s, 0, "server") < 0) {
+		exit(EXIT_FAILURE);
+	}
 	/* The main thread owns socket and address teardown. */
 	usrsctp_close(s_c);
 	usrsctp_close(s_s);
@@ -667,7 +763,7 @@ main(int argc, char *argv[])
 	 * Stop the UDP readers before joining them. pthread_cancel() does not
 	 * reliably wake a thread blocked in recv() on all BSD platforms.
 	 */
-	debug_printf_clean("EKR_LOOP stopping UDP readers\\n");
+	debug_printf_clean("EKR_LOOP stopping UDP readers\n");
 	if (shutdown(fd_c, SHUT_RD) < 0) {
 		perror("shutdown client UDP socket");
 		exit(EXIT_FAILURE);
@@ -676,16 +772,16 @@ main(int argc, char *argv[])
 		perror("shutdown server UDP socket");
 		exit(EXIT_FAILURE);
 	}
-	debug_printf_clean("EKR_LOOP UDP readers shut down; joining threads\\n");
+	debug_printf_clean("EKR_LOOP UDP readers shut down; joining threads\n");
 	if ((rc = pthread_join(tid_c, NULL)) != 0) {
-		debug_printf_clean("pthread_join tid_c: %s\\n", strerror(rc));
+		debug_printf_clean("pthread_join tid_c: %s\n", strerror(rc));
 		exit(EXIT_FAILURE);
 	}
 	if ((rc = pthread_join(tid_s, NULL)) != 0) {
-		debug_printf_clean("pthread_join tid_s: %s\\n", strerror(rc));
+		debug_printf_clean("pthread_join tid_s: %s\n", strerror(rc));
 		exit(EXIT_FAILURE);
 	}
-	debug_printf_clean("EKR_LOOP UDP reader threads joined\\n");
+	debug_printf_clean("EKR_LOOP UDP reader threads joined\n");
 	if (close(fd_c) < 0) {
 		perror("close");
 		exit(EXIT_FAILURE);
