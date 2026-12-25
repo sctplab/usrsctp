@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [master]
   push:
-    branches: [master, ci/buildbot-github-actions-v2]
+    branches: [master]
 
 permissions:
   contents: read
