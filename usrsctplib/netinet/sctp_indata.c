@@ -5520,6 +5520,7 @@ sctp_flush_reassm_for_str_seq(struct sctp_tcb *stcb,
                               struct sctp_queued_to_read *control, int ordered, uint32_t cumtsn)
 {
 	struct sctp_tmit_chunk *chk, *nchk;
+	bool was_on_read_q = control->on_read_q;
 
 	/*
 	 * For now large messages held on the stream reasm that are
@@ -5608,14 +5609,16 @@ sctp_flush_reassm_for_str_seq(struct sctp_tcb *stcb,
 	} else if (control->on_strm_q == SCTP_ON_UNORDERED) {
 		TAILQ_REMOVE(&strm->uno_inqueue, control, next_instrm);
 		if (asoc->idata_supported) {
-			if (asoc->size_on_all_streams >= control->length) {
-				asoc->size_on_all_streams -= control->length;
-			} else {
+			if (!was_on_read_q) {
+				if (asoc->size_on_all_streams >= control->length) {
+					asoc->size_on_all_streams -= control->length;
+				} else {
 #ifdef INVARIANTS
-				panic("size_on_all_streams = %u smaller than control length %u", asoc->size_on_all_streams, control->length);
+					panic("size_on_all_streams = %u smaller than control length %u", asoc->size_on_all_streams, control->length);
 #else
-				asoc->size_on_all_streams = 0;
+					asoc->size_on_all_streams = 0;
 #endif
+				}
 			}
 			sctp_ucount_decr(asoc->cnt_on_all_streams);
 		}

@@ -113,6 +113,7 @@ if (NOT WIN32)
 	list(APPEND check_programs test_recv_callback_deadlock.c)
 	list(APPEND check_programs test_forward_tsn_callback_race.c)
 	list(APPEND check_programs test_partial_delivery_race.c)
+	list(APPEND check_programs test_forward_tsn_accounting.c)
 	list(APPEND check_programs test_callback_reentrancy.c)
 	list(APPEND check_programs test_close_race.c)
 	list(APPEND check_programs test_sync_conninput_reentrancy.c)
@@ -142,6 +143,21 @@ foreach (source_file ${check_programs})
 	endif()
 endforeach ()
 
+if (NOT WIN32)
+	foreach(variant IN ITEMS idata_collision idata_partial_delivery)
+		add_executable(test_forward_tsn_accounting_${variant}
+			test_forward_tsn_accounting.c
+			programs_helper.c
+		)
+		target_link_libraries(test_forward_tsn_accounting_${variant}
+			"usrsctp"
+			${CMAKE_THREAD_LIBS_INIT}
+		)
+	endforeach ()
+	target_compile_definitions(test_forward_tsn_accounting_idata_collision PRIVATE TEST_IDATA=2)
+	target_compile_definitions(test_forward_tsn_accounting_idata_partial_delivery PRIVATE TEST_IDATA=1)
+endif ()
+
 if (sctp_inet AND NOT WIN32)
 	add_test(NAME test_getaddrs COMMAND test_getaddrs)
 	set_tests_properties(test_getaddrs PROPERTIES LABELS "address" TIMEOUT 60)
@@ -164,6 +180,14 @@ if (NOT WIN32)
 	add_test(NAME test_reset_unordered COMMAND test_reset_unordered)
 	add_test(NAME test_recv_callback_deadlock COMMAND test_recv_callback_deadlock)
 	add_test(NAME test_forward_tsn_callback_race COMMAND test_forward_tsn_callback_race)
+	add_test(NAME test_forward_tsn_accounting COMMAND test_forward_tsn_accounting)
+	add_test(NAME test_iforward_tsn_accounting_r1 COMMAND test_forward_tsn_accounting_idata_collision)
+	add_test(NAME test_iforward_tsn_accounting_r2 COMMAND test_forward_tsn_accounting_idata_partial_delivery)
+	set_tests_properties(
+		test_forward_tsn_accounting
+		test_iforward_tsn_accounting_r1
+		test_iforward_tsn_accounting_r2
+		PROPERTIES LABELS "regression" TIMEOUT 30)
 	add_test(NAME test_sync_conninput_reentrancy COMMAND test_sync_conninput_reentrancy)
 
 	add_test(NAME test_partial_delivery_race_ordered
