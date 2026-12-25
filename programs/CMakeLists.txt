@@ -110,6 +110,7 @@ list(APPEND check_programs
 if (NOT WIN32)
 	# POSIX-thread callback deadlock and concurrency regressions
 	list(APPEND check_programs test_reset_unordered.c)
+	list(APPEND check_programs test_reset_multiple.c)
 	list(APPEND check_programs test_recv_callback_deadlock.c)
 	list(APPEND check_programs test_forward_tsn_callback_race.c)
 	list(APPEND check_programs test_partial_delivery_race.c)
@@ -182,6 +183,9 @@ if (NOT WIN32)
 	endforeach ()
 
 	add_test(NAME test_reset_unordered COMMAND test_reset_unordered)
+	add_test(NAME test_reset_multiple COMMAND test_reset_multiple)
+	add_test(NAME test_reset_multiple_thresholds COMMAND test_reset_multiple thresholds)
+	set_tests_properties(test_reset_multiple test_reset_multiple_thresholds PROPERTIES LABELS "regression" TIMEOUT 30)
 	add_test(NAME test_recv_callback_deadlock COMMAND test_recv_callback_deadlock)
 	add_test(NAME test_forward_tsn_callback_race COMMAND test_forward_tsn_callback_race)
 	add_test(NAME test_forward_tsn_accounting COMMAND test_forward_tsn_accounting)
