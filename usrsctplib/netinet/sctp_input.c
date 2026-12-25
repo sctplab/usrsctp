@@ -2879,6 +2879,7 @@ sctp_handle_cookie_echo(struct mbuf *m, int iphlen, int offset,
 		                                vrf_id, port);
 	} else {
 		/* this is abnormal... cookie-echo on existing TCB */
+		(*stcb)->asoc.authenticated = 0;
 		had_a_existing_tcb = 1;
 		*stcb = sctp_process_cookie_existing(m, iphlen, offset,
 		                                     src, dst, sh,
@@ -4764,6 +4765,7 @@ sctp_process_control(struct mbuf *m, int iphlen, int *offset, int length,
 
 	if (stcb) {
 		SCTP_TCB_LOCK_ASSERT(stcb);
+		stcb->asoc.authenticated = 0;
 	}
 	/* validate chunk header length... */
 	if (ntohs(ch->chunk_length) < sizeof(*ch)) {
@@ -4854,6 +4856,9 @@ sctp_process_control(struct mbuf *m, int iphlen, int *offset, int length,
 				SCTP_INP_DECR_REF(inp);
 			}
 
+			if (stcb != NULL) {
+				stcb->asoc.authenticated = 0;
+			}
 			/* now go back and verify any auth chunk to be sure */
 			if (auth_skipped && (stcb != NULL)) {
 				struct sctp_auth_chunk *auth;
