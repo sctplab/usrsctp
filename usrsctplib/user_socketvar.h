@@ -126,6 +126,8 @@ enum sigType {
  */
 struct socket {
 	int	so_count;		/* (b) reference count */
+	int	so_app_ref;		/* (b) application owns one socket reference */
+	int	so_abort_started;	/* (b) soabort() has started */
 	short	so_type;		/* (a) generic type, see socket.h */
 	short	so_options;		/* from socket call, see socket.h */
 	short	so_linger;		/* time to linger while closing */

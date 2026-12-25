@@ -474,12 +474,22 @@ soabort(struct socket *so)
 	 * Otherwise so_pcb is NULL by the time the callback queue is closed.
 	 */
 	SOCK_LOCK(so);
+	if (so->so_abort_started) {
+		SOCK_UNLOCK(so);
+		return;
+	}
+	so->so_abort_started = 1;
+	/*
+	 * Keep the socket alive while sctp_abort() runs without the socket
+	 * locks. A callback may release its own reference concurrently.
+	 */
+	soref(so);
 	so_mark_recv_callbacks_closing(so);
 	SOCK_UNLOCK(so);
 	sctp_abort(so);
 	ACCEPT_LOCK();
 	SOCK_LOCK(so);
-	sofree(so);
+	sorele(so);
 #if defined(__Userspace__)
 	sctp_dispatch_recv_callbacks();
 #endif
@@ -1423,6 +1433,7 @@ socreate(int dom, struct socket **aso, int type, int proto)
 	TAILQ_INIT(&so->so_comp);
 	so->so_type = type;
 	so->so_count = 1;
+	so->so_app_ref = 1;
 	so->so_dom = dom;
 	/*
 	 * Auto-sizing of socket buffers is managed by the protocols and
@@ -1803,6 +1814,7 @@ user_accept(struct socket *head,  struct sockaddr **name, socklen_t *namelen, st
 	 */
 	SOCK_LOCK(so);			/* soref() and so_state update */
 	soref(so);			/* file descriptor reference */
+	so->so_app_ref = 1;
 
 	TAILQ_REMOVE(&head->so_comp, so, so_list);
 	head->so_qlen--;
@@ -1820,6 +1832,20 @@ user_accept(struct socket *head,  struct sockaddr **name, socklen_t *namelen, st
 
 	error = soaccept(so, &sa);
 	if (error) {
+		/*
+		 * The socket reference was transferred before it was removed
+		 * from the accept queue. If protocol accept fails, return that
+		 * reference unless a concurrent callback close already did so.
+		 */
+		ACCEPT_LOCK();
+		SOCK_LOCK(so);
+		if (so->so_app_ref) {
+			so->so_app_ref = 0;
+			sorele(so);
+		} else {
+			SOCK_UNLOCK(so);
+			ACCEPT_UNLOCK();
+		}
 		/*
 		 * return a namelen of zero for older code which might
 		 * ignore the return value from accept.
@@ -1961,6 +1987,7 @@ usrsctp_peeloff(struct socket *head, sctp_assoc_t id)
 	ACCEPT_LOCK();
 	SOCK_LOCK(so);
 	soref(so);
+	so->so_app_ref = 1;
 	TAILQ_REMOVE(&head->so_comp, so, so_list);
 	head->so_qlen--;
 	so->so_state |= (head->so_state & SS_NBIO);
@@ -2181,28 +2208,35 @@ usrsctp_close(struct socket *so) {
 		ACCEPT_LOCK();
 		SOCK_LOCK(so);
 		so_mark_recv_callbacks_closing(so);
-		if ((so->so_qstate & (SQ_INCOMP | SQ_COMP)) != 0 &&
-		    so->so_head != NULL) {
+		if (so->so_app_ref) {
+			/* Release only the reference transferred to the application. */
+			so->so_app_ref = 0;
+			sorele(so);
+		} else {
+			int abort_socket = (!so->so_abort_started && (so->so_pcb != NULL));
+
 			/*
-			 * An unaccepted child has no application-owned socket
-			 * reference to release. Remove it from the listener queue
-			 * and abort it instead; a queued callback may own the only
-			 * socket reference, which the dispatcher must release.
+			 * A socket without an application reference is still owned by
+			 * its accept queue or by outstanding internal references. Queue
+			 * state is used only to unlink it, never to infer reference
+			 * ownership.
 			 */
-			if (so->so_qstate & SQ_COMP) {
-				TAILQ_REMOVE(&so->so_head->so_comp, so, so_list);
-				so->so_head->so_qlen--;
-			} else {
-				TAILQ_REMOVE(&so->so_head->so_incomp, so, so_list);
-				so->so_head->so_incqlen--;
+			if ((so->so_qstate & (SQ_INCOMP | SQ_COMP)) != 0 &&
+			    so->so_head != NULL) {
+				if (so->so_qstate & SQ_COMP) {
+					TAILQ_REMOVE(&so->so_head->so_comp, so, so_list);
+					so->so_head->so_qlen--;
+				} else {
+					TAILQ_REMOVE(&so->so_head->so_incomp, so, so_list);
+					so->so_head->so_incqlen--;
+				}
+				so->so_qstate &= ~(SQ_INCOMP | SQ_COMP);
+				so->so_head = NULL;
 			}
-			so->so_qstate &= ~(SQ_INCOMP | SQ_COMP);
-			so->so_head = NULL;
 			SOCK_UNLOCK(so);
 			ACCEPT_UNLOCK();
-			soabort(so);
-		} else {
-			sorele(so);
+			if (abort_socket)
+				soabort(so);
 		}
 		if (conninput_defer_started)
 			sctp_conninput_drain();

@@ -33,7 +33,8 @@ static struct endpoint a, b;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static int entered, release_callback, callback_count;
-static int close_child_in_callback, close_unaccepted_child, callback_closed_child;
+static int close_child_in_callback, close_unaccepted_child, close_listener_before_child;
+static int callback_closed_child;
 
 static int
 output(void *addr, void *buf, size_t len, uint8_t tos, uint8_t set_df)
@@ -74,8 +75,9 @@ receive_cb(struct socket *sock, union sctp_sockstore addr, void *data,
 	pthread_mutex_unlock(&mutex);
 	if (close_child_in_callback) {
 		/* The unaccepted variant closes while the listener queue still owns the child. */
-		fprintf(stderr, "R4 close-child: callback closing %s child socket\\n",
-		        close_unaccepted_child ? "unaccepted" : "accepted");
+		fprintf(stderr, "R4 close-child: callback closing child after %s\\n",
+		        close_listener_before_child ? "listener close" :
+		        (close_unaccepted_child ? "no accept" : "accept"));
 		fflush(stderr);
 		usrsctp_close(sock);
 		fprintf(stderr, "R4 close-child: child close returned\\n");
@@ -149,6 +151,10 @@ main(int argc, char **argv)
 			close_child_in_callback = 1;
 			close_unaccepted_child = 1;
 		}
+		if (strcmp(argv[argi], "listener-close-then-child-close") == 0) {
+			close_child_in_callback = 1;
+			close_listener_before_child = 1;
+		}
 	}
 
 	a.peer = &b;
@@ -193,8 +199,13 @@ main(int argc, char **argv)
 		return (EXIT_FAILURE);
 	}
 
+	if (close_listener_before_child) {
+		/* Remove and abort the child while its callback is still blocked. */
+		usrsctp_close(b.sock);
+		b.sock = NULL;
+	}
 	if (close_child_in_callback) {
-		if (!close_unaccepted_child) {
+		if (!close_unaccepted_child && !close_listener_before_child) {
 			struct socket *accepted_child = NULL;
 
 			/* Retain coverage for closing after the child has been accepted. */
@@ -236,7 +247,7 @@ main(int argc, char **argv)
 		pthread_mutex_unlock(&mutex);
 	}
 	pthread_join(thread, NULL);
-	if (close_child_in_callback) {
+	if (close_child_in_callback && !close_listener_before_child) {
 		fprintf(stderr, "R4 close-child: main closing listener socket\\n");
 		fflush(stderr);
 		usrsctp_close(b.sock);
@@ -262,6 +273,6 @@ main(int argc, char **argv)
 		}
 		usleep(100000);
 	}
-	printf("Passed: listener closed while unaccepted-child callback was active\n");
+	printf("Passed: callback child-close lifetime scenario\n");
 	return (EXIT_SUCCESS);
 }
