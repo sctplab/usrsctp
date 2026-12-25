@@ -110,18 +110,13 @@ jobs:
           cmake --build "build-${{ matrix.sdk }}" --config Release --target usrsctp
 
   qnx:
-    # The QNX setup requires the myQNX account credentials configured as
-    # repository or organization secrets; skip cleanly when they are unavailable.
+    if: ${{ vars.ACCEPT_QNX_LICENSE == 'true' }}
     name: QNX 8.0 - GitHub-hosted QEMU
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build and test on QNX 8.0
-        if: ${{ env.MYQNX_USER != '' && env.MYQNX_PASSWORD != '' }}
-        env:
-          MYQNX_USER: ${{ secrets.MYQNX_USER }}
-          MYQNX_PASSWORD: ${{ secrets.MYQNX_PASSWORD }}
         uses: big14way/setup-qnx@b0e7a08b64eb49509f5f0255f0de1f8833e2f43e
         with:
           myqnx-user: ${{ secrets.MYQNX_USER }}
@@ -148,12 +143,15 @@ jobs:
             ./test_callback_reentrancy get_events
             ./test_callback_reentrancy assoc_down
             ./test_close_race 100 input
-      - name: Skip QNX build when myQNX credentials are unavailable
-        if: ${{ env.MYQNX_USER == '' || env.MYQNX_PASSWORD == '' }}
-        env:
-          MYQNX_USER: ${{ secrets.MYQNX_USER }}
-          MYQNX_PASSWORD: ${{ secrets.MYQNX_PASSWORD }}
-        run: echo "Skipping QNX build because MYQNX_USER and/or MYQNX_PASSWORD are not configured."
+ 
+  qnx-disabled:
+    if: ${{ vars.ACCEPT_QNX_LICENSE != 'true' }}
+    name: QNX - Not enabled (configuration required)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Explain why QNX validation is skipped
+        run: |
+          echo "Skipping QNX 8.0 validation: set the repository/organization variable ACCEPT_QNX_LICENSE=true and configure the MYQNX_USER and MYQNX_PASSWORD secrets to enable it."
 
   freebsd:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
