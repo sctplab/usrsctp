@@ -2392,6 +2392,13 @@ finish_express_del:
 			TAILQ_FOREACH_SAFE(control, &asoc->pending_reply_queue, next, ncontrol) {
 				TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
 				strm = &asoc->strmin[control->sinfo_stream];
+				if ((control->sinfo_flags >> 8) & SCTP_DATA_UNORDERED) {
+					sctp_mark_non_revokable(asoc, control->sinfo_tsn);
+					sctp_add_to_readq(stcb->sctp_ep, stcb, control,
+					                  &stcb->sctp_socket->so_rcv, 1,
+					                  SCTP_READ_LOCK_NOT_HELD, SCTP_SO_NOT_LOCKED);
+					continue;
+				}
 				sctp_queue_data_to_stream(stcb, asoc, control, abort_flag, &need_reasm_check);
 				if (*abort_flag) {
 					return (0);
@@ -2413,6 +2420,13 @@ finish_express_del:
 				 */
 				TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
 				strm = &asoc->strmin[control->sinfo_stream];
+				if ((control->sinfo_flags >> 8) & SCTP_DATA_UNORDERED) {
+					sctp_mark_non_revokable(asoc, control->sinfo_tsn);
+					sctp_add_to_readq(stcb->sctp_ep, stcb, control,
+					                  &stcb->sctp_socket->so_rcv, 1,
+					                  SCTP_READ_LOCK_NOT_HELD, SCTP_SO_NOT_LOCKED);
+					continue;
+				}
 				sctp_queue_data_to_stream(stcb, asoc, control, abort_flag, &need_reasm_check);
 				if (*abort_flag) {
 					return (0);
