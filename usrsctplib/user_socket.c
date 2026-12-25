@@ -373,13 +373,22 @@ sotryref_callback(struct socket *so, struct sctp_inpcb *inp)
 {
 	int referenced = 0;
 
+	/*
+	 * The listener's accept queue owns an unaccepted child even before
+	 * it has an application reference. Serialize this check with accept
+	 * and sofree, then take the callback reference while holding the
+	 * socket lock. The lock order matches sofree and accept.
+	 */
+	ACCEPT_LOCK();
 	SOCK_LOCK(so);
-	if ((so->so_count > 0) &&
+	if (((so->so_count > 0) ||
+	     ((so->so_qstate & (SQ_INCOMP | SQ_COMP)) != 0)) &&
 	    (atomic_fetchadd_int(&inp->recv_callback_closing, 0) == 0)) {
 		soref(so);
 		referenced = 1;
 	}
 	SOCK_UNLOCK(so);
+	ACCEPT_UNLOCK();
 	return (referenced);
 }
 

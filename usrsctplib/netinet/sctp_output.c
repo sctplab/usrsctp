@@ -7283,6 +7283,11 @@ sctp_sendall_iterator(struct sctp_inpcb *inp, struct sctp_tcb *stcb, void *ptr,
 		m = NULL;
 	}
 	SCTP_TCB_LOCK_ASSERT(stcb);
+	if (stcb->asoc.state & (SCTP_STATE_ABOUT_TO_BE_FREED | SCTP_STATE_WAS_ABORTED)) {
+		sctp_m_freem(m);
+		m = NULL;
+		goto no_chunk_output;
+	}
 	if (stcb->asoc.alternate) {
 		net = stcb->asoc.alternate;
 	} else {

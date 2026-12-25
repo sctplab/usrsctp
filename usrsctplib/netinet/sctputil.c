@@ -1902,6 +1902,9 @@ sctp_iterator_worker(void)
 		CURVNET_SET(it->vn);
 #endif
 		sctp_iterator_work(it);
+#if defined(__Userspace__)
+		sctp_dispatch_recv_callbacks();
+#endif
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 		CURVNET_RESTORE();
 #endif
