@@ -1736,6 +1736,7 @@ sctp_notify_authentication(struct sctp_tcb *stcb, uint32_t indication,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL above.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_AUTHEVNT))
 		/* event not enabled */
 		return;

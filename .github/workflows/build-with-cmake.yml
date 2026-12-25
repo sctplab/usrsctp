@@ -2,9 +2,9 @@ name: Cross-platform CI
 
 on:
   push:
-    branches: [master, feature/devkitpro-ci]
+    branches: [master]
   pull_request:
-    branches: [master, release/0.9.6.0-candidate-upstream]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -144,15 +144,6 @@ jobs:
             ./test_callback_reentrancy assoc_down
             ./test_close_race 100 input
  
-  qnx-disabled:
-    if: ${{ vars.ACCEPT_QNX_LICENSE != 'true' }}
-    name: QNX - Not enabled (configuration required)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Explain why QNX validation is skipped
-        run: |
-          echo "Skipping QNX 8.0 validation: set the repository/organization variable ACCEPT_QNX_LICENSE=true and configure the MYQNX_USER and MYQNX_PASSWORD secrets to enable it."
-
   freebsd:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/master' }}
     name: FreeBSD - Autotools and CMake feature matrix
@@ -160,14 +151,14 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Build and test on NetBSD on FreeBSD
+      - name: Build and test on FreeBSD
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
         with:
           release: "15"
           cpu: 2
           cache-after-prepare: true
           prepare: |
-            pkg install -y cmake gmake autoconf automake libtool pkgconf gdb
+            pkg install -y cmake gmake autoconf automake libtool pkgconf
           run: |
             set -eux
             sh .github/scripts/build-unix.sh gmake
@@ -234,26 +225,9 @@ jobs:
           cpu: 2
           cache-after-prepare: true
           prepare: |
-            pkg install -y cmake gmake autoconf automake libtool pkgconf gdb
+            pkg install -y cmake gmake autoconf automake libtool pkgconf
           run: |
             set -eux
-            ulimit -c unlimited
-            sysctl kern.corefile="$PWD/core.%N.%P" || true
-            collect_core() {
-              status=$?
-              trap - EXIT
-              if [ "$status" -ne 0 ]; then
-                echo "DragonFlyBSD test failed; collecting core dumps and thread backtraces"
-                sysctl kern.corefile || true
-                find . -type f \( -name core -o -name 'core.*' -o -name '*.core' \) -print
-                for core in $(find . -type f \( -name core -o -name 'core.*' -o -name '*.core' \)); do
-                  echo "===== GDB backtrace: $core ====="
-                  gdb -batch "$PWD/build-cmake-ON-ON-ON/programs/test_close_race" -c "$core" -ex 'set pagination off' -ex 'info threads' -ex 'thread apply all bt full' || true
-                done
-              fi
-              exit "$status"
-            }
-            trap collect_core EXIT
             sh .github/scripts/build-unix.sh gmake
 
   raspbian-arm:
@@ -313,33 +287,9 @@ jobs:
           cache-after-prepare: true
           prepare: |
             apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake autoconf automake libtool pkg-config gdb
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake autoconf automake libtool pkg-config
           run: |
             set -eux
-            ulimit -c unlimited
-            collect_ekr_loop_diagnostics() {
-              status=$?
-              trap - EXIT
-              if [ "$status" -ne 0 ]; then
-                echo "GNU Hurd test failed; searching for core dumps"
-                find . -type f \( -name core -o -name 'core.*' -o -name '*.core' \) -print
-                core_found=0
-                for core in $(find . -type f \( -name core -o -name 'core.*' -o -name '*.core' \)); do
-                  core_found=1
-                  echo "===== GNU Hurd GDB backtrace: $core ====="
-                  gdb -batch "$PWD/build-cmake-ON-ON-ON/programs/ekr_loop" -c "$core" \
-                    -ex 'set pagination off' -ex 'info threads' -ex 'thread apply all bt full' || true
-                done
-                if [ "$core_found" -eq 0 ]; then
-                  echo "No core file found; rerunning ekr_loop under GDB to capture the abort backtrace"
-                  gdb -batch "$PWD/build-cmake-ON-ON-ON/programs/ekr_loop" \
-                    -ex 'set pagination off' -ex 'handle SIGABRT stop print nopass' \
-                    -ex run -ex 'info threads' -ex 'thread apply all bt full' || true
-                fi
-              fi
-              exit "$status"
-            }
-            trap collect_ekr_loop_diagnostics EXIT
             CFLAGS="-D_GNU_SOURCE -pthread" sh .github/scripts/build-unix.sh make
 
   windows:
@@ -589,7 +539,7 @@ jobs:
       if: ${{ matrix.platform == 'ubuntu-latest' && matrix.config.name == 'Debug - IPv4 + IPv6 - invariants enabled' }}
       run: |
         sudo apt-get update
-        sudo apt-get install -y cppcheck clang-tools clang-tools
+        sudo apt-get install -y cppcheck clang-tools
 
     - name: Install Ninja (macOS)
       if: ${{ matrix.platform == 'macos-latest' }}
@@ -693,14 +643,14 @@ jobs:
     name: devkitPro - build and run Switch regression tests
     runs-on: ubuntu-24.04-arm
     container:
-      image: devkitpro/devkita64:latest
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
     timeout-minutes: 180
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Check out switch2pc
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ctj01/switch2pc
           ref: d6233d0504bbb40efac4c872eae0068faca44c85

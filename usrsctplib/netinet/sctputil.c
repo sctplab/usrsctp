@@ -3570,6 +3570,7 @@ sctp_notify_assoc_change(uint16_t state, struct sctp_tcb *stcb,
 	        ("sctp_notify_assoc_change: timeouts can only be local"));
 	KASSERT(stcb != NULL, ("stcb == NULL"));
 	SCTP_TCB_LOCK_ASSERT(stcb);
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	inp = stcb->sctp_ep;
 	SCTP_INP_READ_LOCK_ASSERT(inp);
 
@@ -3727,6 +3728,7 @@ sctp_notify_peer_addr_change(struct sctp_tcb *stcb, uint32_t state,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVPADDREVNT)) {
 		/* event not enabled */
 		return;
@@ -3833,12 +3835,15 @@ sctp_notify_send_failed(struct sctp_tcb *stcb, uint8_t sent, uint32_t error,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVSENDFAILEVNT) &&
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	    sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		/* event not enabled */
 		return;
 	}
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		notifhdr_len = sizeof(struct sctp_send_failed_event);
 	} else {
@@ -3849,6 +3854,7 @@ sctp_notify_send_failed(struct sctp_tcb *stcb, uint8_t sent, uint32_t error,
 		/* no space left */
 		return;
 	SCTP_BUF_LEN(m_notify) = notifhdr_len;
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (stcb->asoc.idata_supported) {
 		chkhdr_len = sizeof(struct sctp_idata_chunk);
 	} else {
@@ -3873,6 +3879,7 @@ sctp_notify_send_failed(struct sctp_tcb *stcb, uint8_t sent, uint32_t error,
 			}
 		}
 	}
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		ssfe = mtod(m_notify, struct sctp_send_failed_event *);
 		memset(ssfe, 0, notifhdr_len);
@@ -3964,12 +3971,15 @@ sctp_notify_send_failed2(struct sctp_tcb *stcb, uint32_t error,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVSENDFAILEVNT) &&
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	    sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		/* event not enabled */
 		return;
 	}
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		notifhdr_len = sizeof(struct sctp_send_failed_event);
 	} else {
@@ -3981,6 +3991,7 @@ sctp_notify_send_failed2(struct sctp_tcb *stcb, uint32_t error,
 		return;
 	}
 	SCTP_BUF_LEN(m_notify) = notifhdr_len;
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		ssfe = mtod(m_notify, struct sctp_send_failed_event *);
 		memset(ssfe, 0, notifhdr_len);
@@ -4061,6 +4072,7 @@ sctp_notify_adaptation_layer(struct sctp_tcb *stcb, int so_locked)
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_ADAPTATIONEVNT)) {
 		/* event not enabled */
 		return;
@@ -4115,6 +4127,7 @@ sctp_notify_partial_delivery_indication(struct sctp_tcb *stcb, uint32_t error,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_PDAPIEVNT)) {
 		/* event not enabled */
 		return;
@@ -4224,6 +4237,7 @@ sctp_notify_shutdown_event(struct sctp_tcb *stcb, int so_locked)
 #endif
 	}
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVSHUTDOWNEVNT)) {
 		/* event not enabled */
 		return;
@@ -4272,6 +4286,7 @@ sctp_notify_sender_dry_event(struct sctp_tcb *stcb, int so_locked)
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_DRYEVNT)) {
 		/* event not enabled */
 		return;
@@ -4322,6 +4337,7 @@ sctp_notify_stream_reset_add(struct sctp_tcb *stcb, int flag, int so_locked)
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_STREAM_CHANGEEVNT)) {
 		/* event not enabled */
 		return;
@@ -4382,6 +4398,7 @@ sctp_notify_stream_reset_tsn(struct sctp_tcb *stcb, int flag, int so_locked)
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_ASSOC_RESETEVNT)) {
 		/* event not enabled */
 		return;
@@ -4438,6 +4455,7 @@ sctp_notify_stream_reset(struct sctp_tcb *stcb,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_STREAM_RESETEVNT)) {
 		/* event not enabled */
 		return;
@@ -4509,6 +4527,7 @@ sctp_notify_remote_error(struct sctp_tcb *stcb, uint16_t error,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVPEERERR)) {
 		return;
 	}

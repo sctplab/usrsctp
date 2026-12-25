@@ -6,52 +6,67 @@ This release candidate combines the 257 upstream commits after the [0.9.5.0 rele
 
 ### Release-candidate reliability and protocol handling
 
-- Integrates upstream fixes for address-list allocation, CMT-RPV1 congestion-window division by zero, unordered I-DATA partial-delivery accounting, iterator startup, timer elapsed-time accounting, AF_CONN heartbeat handling, and abandoned PR-SCTP retransmission handling ([upstream PR #757](https://github.com/sctplab/usrsctp/pull/757), [#759](https://github.com/sctplab/usrsctp/pull/759), [#763](https://github.com/sctplab/usrsctp/pull/763), [#769](https://github.com/sctplab/usrsctp/pull/769), [#770](https://github.com/sctplab/usrsctp/pull/770), [#774](https://github.com/sctplab/usrsctp/pull/774), [#775](https://github.com/sctplab/usrsctp/pull/775), [#777](https://github.com/sctplab/usrsctp/pull/777); integrated in [b43de694](https://github.com/jasminsehic/usrsctp/commit/b43de69468)).
-- Checks mbuf allocation results before dereferencing newly allocated buffers ([9404c205](https://github.com/jasminsehic/usrsctp/commit/9404c20584)).
-- Reacquires receive-queue state after waits release the relevant locks, avoiding use of a queue entry across the wait ([26d4ba11](https://github.com/jasminsehic/usrsctp/commit/26d4ba1193)).
-- Frees pending SCTP message state when an association is aborted ([b64d2ce](https://github.com/jasminsehic/usrsctp/commit/b64d2ce60694520ef919f31294b4b24bd5679f3b)).
-- Fixes a use-after-free when completing a partially delivered message and adds concurrent partial-delivery regression coverage ([4b19a9ae](https://github.com/jasminsehic/usrsctp/commit/4b19a9aec2), [regression suite integration](https://github.com/jasminsehic/usrsctp/commit/ebfafbac6a2fe2b6aa4f76e48daf1c42b48df9eb)).
-- Fixes partial-delivery, receive-queue, timer-start, and synchronous AF_CONN input races ([commit](https://github.com/jasminsehic/usrsctp/commit/c74875bb2a3c05e6fa6d6d5b843e94665f3d84fd)).
-- Restores T3 recovery when timer accounting drifts, without relying on a send-timer counter that can remain nonzero ([877208c3](https://github.com/jasminsehic/usrsctp/commit/877208c3b3)).
-- Corrects stream-reset response parsing and packed stream-list handling ([e93511cd](https://github.com/jasminsehic/usrsctp/commit/e93511cdd5), [e25e3f64](https://github.com/jasminsehic/usrsctp/commit/e25e3f645c), [cb5213bb](https://github.com/jasminsehic/usrsctp/commit/cb5213bb12), [candidate reset-ordering fix](https://github.com/jasminsehic/usrsctp/commit/396565f888dabfb83e3d8a144f5c4b30aa9f4abc), [candidate unordered-DATA fix](https://github.com/jasminsehic/usrsctp/commit/e2e68219d24e934d6bb78707c67d3395e2519f04)).
-- Fixes legacy unordered DATA accounting during Forward-TSN processing and adds a regression fuzz seed ([b51d8854](https://github.com/jasminsehic/usrsctp/commit/b51d885403da1c29992e3e7aac954930df073c5a)).
+- Avoid double-free in usrsctp_getpaddrs/getladdrs address helpers ([9635f7f5](https://github.com/jasminsehic/usrsctp/commit/9635f7f5f4c9259922c6e3a234f2e7768f3801b2)) ([upstream PR #757](https://github.com/sctplab/usrsctp/pull/757)).
+- Hold the TCB lock when calling sctp_calc_rwnd() in sctp_user_rcvd() ([94aa5473](https://github.com/jasminsehic/usrsctp/commit/94aa54734da9a36ca69e764d47b90416bc569798)) ([upstream PR #759](https://github.com/sctplab/usrsctp/pull/759)).
+- Fix socket use-after-free and double free on close ([9634acfe](https://github.com/jasminsehic/usrsctp/commit/9634acfe173f7b44e31a50bb8e81f668d7df53ac)) ([upstream PR #772](https://github.com/sctplab/usrsctp/pull/772)).
+- Fix use-after-free when completing a partially delivered message ([64dc5dd3](https://github.com/jasminsehic/usrsctp/commit/64dc5dd3f1e2690866d4eccb36c506ef4ad1983f)) ([upstream PR #773](https://github.com/sctplab/usrsctp/pull/773)).
+- Fix division by zero in sctp_cwnd_update_after_fr() under CMT-RPV1 ([5605aa73](https://github.com/jasminsehic/usrsctp/commit/5605aa7321256e71615fc2ada3bf6ff93e60de09)) ([upstream PR #763](https://github.com/sctplab/usrsctp/pull/763)).
+- Free pending SCTP messages on abort ([b64d2ce6](https://github.com/jasminsehic/usrsctp/commit/b64d2ce60694520ef919f31294b4b24bd5679f3b)) ([upstream PR #767](https://github.com/sctplab/usrsctp/pull/767)).
+- Fix stream accounting for partially delivered unordered I-DATA ([e4e69f3f](https://github.com/jasminsehic/usrsctp/commit/e4e69f3fa657d4c25441aa28b9791f33ac8b79e9)) ([upstream PR #769](https://github.com/sctplab/usrsctp/pull/769)).
+- Clear the iterator flags when the iterator thread starts ([3145df81](https://github.com/jasminsehic/usrsctp/commit/3145df81093b613f52b1737d44352b2232375a60)) ([upstream PR #770](https://github.com/sctplab/usrsctp/pull/770)).
+- Fix timers running slow when the timer thread oversleeps ([12c54ec7](https://github.com/jasminsehic/usrsctp/commit/12c54ec78821f8b08bba1fe0f801f810c65414ad)) ([upstream PR #774](https://github.com/sctplab/usrsctp/pull/774)).
+- Do not put the AF_CONN address on the wire in sctp_send_hb ([04783c30](https://github.com/jasminsehic/usrsctp/commit/04783c302c51aba3bce2adb887f88a391b048102)) ([upstream PR #775](https://github.com/sctplab/usrsctp/pull/775)).
+- Mark abandoned chunks before notifying send failure ([6851be53](https://github.com/jasminsehic/usrsctp/commit/6851be53e87d1663c591928bc756e76ba1263923)) ([upstream PR #777](https://github.com/sctplab/usrsctp/pull/777)).
+- Skip chunks without data when bundling retransmissions ([cca8a43d](https://github.com/jasminsehic/usrsctp/commit/cca8a43d6f8ea66e149437a967dafc49b8175a58)) ([upstream PR #777](https://github.com/sctplab/usrsctp/pull/777)).
+- Handle mbuf allocation failures ([1556803c](https://github.com/jasminsehic/usrsctp/commit/1556803c1219ea8ca5a39e0d452c31cf2b2731b4)).
+- Defer stream resets behind pending resets ([396565f8](https://github.com/jasminsehic/usrsctp/commit/396565f888dabfb83e3d8a144f5c4b30aa9f4abc)) ([upstream PR #778](https://github.com/sctplab/usrsctp/pull/778)).
+- Preserve unordered DATA while draining the reset queue ([ae355adf](https://github.com/jasminsehic/usrsctp/commit/ae355adf8790999d9fdaff09f6b02b8402de98f8)).
+- Guard Forward-TSN legacy unordered accounting and add a fuzz regression seed ([9bf8fb2e](https://github.com/jasminsehic/usrsctp/commit/9bf8fb2e9256ab51e335fc57b35c715a9d02c378)).
+- Document the Forward-TSN accounting fix ([4a6a77de](https://github.com/jasminsehic/usrsctp/commit/4a6a77de9688c8929159084bee2ea1b46340c5a9)).
+- Fix legacy Forward-TSN receive accounting ([ea5b2125](https://github.com/jasminsehic/usrsctp/commit/ea5b21250b726cf426b38d1c48a09f766ffb96ae)).
+- Fix I-DATA Forward-TSN accounting ([81bc5072](https://github.com/jasminsehic/usrsctp/commit/81bc5072c37bed0496ac8ea43f02e62ec4b06d2f)).
+- Fix partial-delivery receive state and blocking reads ([63480d5e](https://github.com/jasminsehic/usrsctp/commit/63480d5e5d8def2e48faceb8ed4ec5d7689ab2b3)).
+- Reject unauthenticated ASCONF ([96b4fd2d](https://github.com/jasminsehic/usrsctp/commit/96b4fd2d76d0803ad80caa3b7fdbbbc722df3730)) ([upstream PR #783](https://github.com/sctplab/usrsctp/pull/783)).
+- Validate FORWARD-TSN ownership and ASCONF lengths ([e06f834d](https://github.com/jasminsehic/usrsctp/commit/e06f834d2ca96bae08294aec341630ad4442c08a)) ([upstream PR #784](https://github.com/sctplab/usrsctp/pull/784)).
+- Wait for graceful SCTP shutdown completion in ekr_loop ([ec5f057e](https://github.com/jasminsehic/usrsctp/commit/ec5f057e9c8f178e0c75487c6cdef519ab504b8d)).
 
 ### Userspace callback lifecycle and concurrency
 
-- Defers receive-callback execution and serializes queued callbacks for a socket, with socket and association lifetime protection across callback execution, close, and detach paths ([callback serialization](https://github.com/jasminsehic/usrsctp/commit/2e90e637512fb402f2ce8c31eb552cdaeaeab7bf)).
-- Suppresses queued receive callbacks after socket close ([16a7443d](https://github.com/jasminsehic/usrsctp/commit/16a7443d41)).
-- Fixes synchronous AF_CONN input re-entry and adds a dedicated regression test ([f7f2c236](https://github.com/jasminsehic/usrsctp/commit/f7f2c23664)).
-- Adds regression programs for callback deadlocks, callback reentrancy, socket-close races, FORWARD-TSN callback races, and partial-delivery races ([regression test integration](https://github.com/jasminsehic/usrsctp/commit/fbb75c8c21), [CTest registration](https://github.com/jasminsehic/usrsctp/commit/051dd65db7)).
-- Fixes a userspace timer-start race by protecting timer state and pending checks with the timer-queue lock ([8dcc8ae3](https://github.com/jasminsehic/usrsctp/commit/8dcc8ae32c)).
+- Defer and serialize receive callbacks safely ([2e90e637](https://github.com/jasminsehic/usrsctp/commit/2e90e637512fb402f2ce8c31eb552cdaeaeab7bf)).
+- Serialize iterator receive callbacks safely ([67218386](https://github.com/jasminsehic/usrsctp/commit/6721838634df238f7e6e5377a798b8ce51036350)).
+- Track application socket-reference ownership ([494a6e1d](https://github.com/jasminsehic/usrsctp/commit/494a6e1dfe4e0a8392238969018c3fadac453320)).
+- Add SCTP reliability fixes and concurrency regression coverage ([c74875bb](https://github.com/jasminsehic/usrsctp/commit/c74875bb2a3c05e6fa6d6d5b843e94665f3d84fd)).
+- Harden SCTP receive and retransmission concurrency ([560e38a4](https://github.com/jasminsehic/usrsctp/commit/560e38a4c03da72f9b64bbdb7b0c5b76d9e40205)).
 
 ### Fuzzing and automated testing
 
-- Adds a socket-options libFuzzer target with isolated input state ([socket-options fuzzer](https://github.com/jasminsehic/usrsctp/commit/63b690aae772ccf9d664b9296138cda24ef637da)).
-- Adds fragment/listen fuzzing to CIFuzz and combines the fuzzing and concurrency-regression workflow coverage ([CIFuzz fuzzer expansion](https://github.com/jasminsehic/usrsctp/commit/6c297f5942), [workflow consolidation](https://github.com/jasminsehic/usrsctp/commit/5eb4c48d90)).
-- Adds and validates OSS-Fuzz build integration for the candidate fuzzers ([OSS-Fuzz validation](https://github.com/jasminsehic/usrsctp/commit/f099eed140)).
-- Makes socket-options fuzzing deterministic and audits the committed seed corpus ([deterministic corpus handling and audit](https://github.com/jasminsehic/usrsctp/commit/6a565ac5ed0c7750f4dd7a5dc030ef5a4185a433)).
-- Registers the CMake regression suite with CTest, including smoke, callback, close-race, partial-delivery, and address-getter tests ([CTest registration](https://github.com/jasminsehic/usrsctp/commit/051dd65db7), [CTest execution and timeout updates](https://github.com/jasminsehic/usrsctp/commit/2c93804f88), [timeout handling](https://github.com/jasminsehic/usrsctp/commit/80b5071e10)).
-- Keeps regression sources in Automake distributions without treating every regression program as a normal Meson example target ([Automake distribution update](https://github.com/jasminsehic/usrsctp/commit/9c5999079c), [Meson target separation](https://github.com/jasminsehic/usrsctp/commit/6b25dc4366)).
+- Add regression coverage for queued stream resets ([899d8d58](https://github.com/jasminsehic/usrsctp/commit/899d8d5858d0b581465f7f0ad91e1e96ed5418fa)).
+- Use wildcard bind in test_getaddrs ([711fe05d](https://github.com/jasminsehic/usrsctp/commit/711fe05db940f274e55e26cecdc83653018deb89)).
+- Integrate regression tests across build systems ([ebfafbac](https://github.com/jasminsehic/usrsctp/commit/ebfafbac6a2fe2b6aa4f76e48daf1c42b48df9eb)).
+- Fix fuzzer_fragment to avoid early discard by verification logic ([72b7e7b7](https://github.com/jasminsehic/usrsctp/commit/72b7e7b7434863498cd794b68a17086951a35b2f)) ([upstream PR #764](https://github.com/sctplab/usrsctp/pull/764)).
+- Add socket-options fuzzer with isolated input state ([63b690aa](https://github.com/jasminsehic/usrsctp/commit/63b690aae772ccf9d664b9296138cda24ef637da)).
+- Expand fuzzing and release-candidate validation ([6a565ac5](https://github.com/jasminsehic/usrsctp/commit/6a565ac5ed0c7750f4dd7a5dc030ef5a4185a433)).
+- Make socket-options fuzzing deterministic and validate test tooling ([4a243ef7](https://github.com/jasminsehic/usrsctp/commit/4a243ef7af8f69a62c9b2aa04271fdbb184422dc)).
+- Isolate OSS-Fuzz tooling and harden stream-reset handling ([5a6a0143](https://github.com/jasminsehic/usrsctp/commit/5a6a0143f95d7297be1291d762f7ac0e6a08cbd3)).
 
 ### Portability and CI
 
-- Adds Solaris and OpenIndiana build/test coverage ([Solaris support](https://github.com/jasminsehic/usrsctp/commit/8fdfbb1467c1551afed60f91ef07548bf417ef29)).
-- Adds GNU Hurd support and its platform-specific build configuration ([GNU Hurd support](https://github.com/jasminsehic/usrsctp/commit/9254ad2d01b965ca81886423979957d1d0ae97e7)).
-- Adds QNX 8.0 hosted QEMU build and regression coverage ([QNX support](https://github.com/jasminsehic/usrsctp/commit/cd32ac6e15ac733abce0255fe04171b9cb46ac6d)).
-- Adds Apple SDK build coverage for iOS, tvOS, and watchOS ([Apple SDK support](https://github.com/jasminsehic/usrsctp/commit/d5ec074dadf2a62b16377083e6faecdd7a768e76)).
-- Expands the CI matrix across Linux, macOS, Windows, FreeBSD, NetBSD, OpenBSD, DragonFlyBSD, QNX, OpenIndiana, GNU Hurd, and Raspberry Pi OS ARMv7 ([cross-platform CI coverage](https://github.com/jasminsehic/usrsctp/commit/12cedae3a73d44e4e37fb53a15a134334ef15e3d)).
-- Adds Windows MSVC, NMake, and MinGW x86/x64 build coverage ([Windows matrix](https://github.com/jasminsehic/usrsctp/commit/12cedae3a73d44e4e37fb53a15a134334ef15e3d)).
-- Fixes NetBSD CI dependency installation by using the maintained pkgsrc package snapshot ([47a3674c](https://github.com/jasminsehic/usrsctp/commit/47a3674c62)).
-- Consolidates the main cross-platform build into the `build-with-cmake.yml` workflow while retaining the existing workflow display name ([workflow consolidation](https://github.com/jasminsehic/usrsctp/commit/12cedae3a73d44e4e37fb53a15a134334ef15e3d), [workflow rename](https://github.com/jasminsehic/usrsctp/commit/decd38b2)).
-- Pins third-party GitHub Actions to immutable revisions ([8d7742fd](https://github.com/jasminsehic/usrsctp/commit/8d7742fd47)).
+- Rework CI and cross-platform build validation ([d50773a7](https://github.com/jasminsehic/usrsctp/commit/d50773a7cc7234f2d6ae85e574fc351c2bc44acf)).
+- Consolidate cross-platform CI workflows ([12cedae3](https://github.com/jasminsehic/usrsctp/commit/12cedae3a73d44e4e37fb53a15a134334ef15e3d)).
+- Add Apple SDK build coverage ([d5ec074d](https://github.com/jasminsehic/usrsctp/commit/d5ec074dadf2a62b16377083e6faecdd7a768e76)).
+- Add hosted QNX 8.0 QEMU builds ([cd32ac6e](https://github.com/jasminsehic/usrsctp/commit/cd32ac6e15ac733abce0255fe04171b9cb46ac6d)).
+- Add Solaris and OpenIndiana support ([8fdfbb14](https://github.com/jasminsehic/usrsctp/commit/8fdfbb1467c1551afed60f91ef07548bf417ef29)).
+- Add GNU Hurd support ([9254ad2d](https://github.com/jasminsehic/usrsctp/commit/9254ad2d01b965ca81886423979957d1d0ae97e7)).
+- Skip QNX job when the license is not enabled ([ca1de27c](https://github.com/jasminsehic/usrsctp/commit/ca1de27c5b3e83ac5af923b47908ef41ad26336d)).
+- Enable CI for release-candidate pull requests ([395878bd](https://github.com/jasminsehic/usrsctp/commit/395878bd64ed6d01b0b006a86a5c1fde0e25f43b)).
+- Add devkitPro Switch CI support ([aa532f82](https://github.com/jasminsehic/usrsctp/commit/aa532f82d563fb8ef4b42218bde98046aede89a3)).
 
 ### Build, ABI, and public API
 
-- Sets the project version to 0.9.6.0 and resolves related release/build-system configuration issues ([version and build configuration](https://github.com/jasminsehic/usrsctp/commit/ff965ed029b8adca60d779a8d0fc374ddd614da5)).
-- Validates CMake, Autotools, and Meson builds, with CMake/CTest used for the registered regression suite ([CMake regression registration](https://github.com/jasminsehic/usrsctp/commit/051dd65db7), [Meson CI](https://github.com/jasminsehic/usrsctp/commit/d898188bf9)).
-- Adds an ABI compatibility workflow against the 0.9.5.0 baseline and uses unoptimized builds for stable ABI comparison ([ABI workflow](https://github.com/jasminsehic/usrsctp/commit/ff965ed029b8adca60d779a8d0fc374ddd614da5)).
-- Exposes `SCTP_INTERLEAVING_SUPPORTED` in the public header ([Mertushka's upstream commit](https://github.com/sctplab/usrsctp/commit/f057c66425f808cb98185ef90d362167eeaae6e2)).
-- Documents the platform-dependent `sockaddr_conn` layout: QNX and GNU Hurd include `sconn_len`; applications depending on its binary layout must be rebuilt against matching headers and library ([configure-time detection fix](https://github.com/sctplab/usrsctp/commit/c4b52c34d4a7ecca6c992ba2f7f09607997d8ead), [QNX support](https://github.com/jasminsehic/usrsctp/commit/cd32ac6e15ac733abce0255fe04171b9cb46ac6d), [GNU Hurd support](https://github.com/jasminsehic/usrsctp/commit/9254ad2d01b965ca81886423979957d1d0ae97e7)).
+- Expose SCTP_INTERLEAVING_SUPPORTED publicly ([f057c664](https://github.com/jasminsehic/usrsctp/commit/f057c66425f808cb98185ef90d362167eeaae6e2)) ([upstream PR #746](https://github.com/sctplab/usrsctp/pull/746)).
+- Do not treat clang with the GNU driver as MSVC-like ([175dd83d](https://github.com/jasminsehic/usrsctp/commit/175dd83d02d4386149695983734932a5ba328b8a)) ([upstream PR #766](https://github.com/sctplab/usrsctp/pull/766)).
+- Finalize CI, build-system integration and release documentation ([ff965ed0](https://github.com/jasminsehic/usrsctp/commit/ff965ed029b8adca60d779a8d0fc374ddd614da5)).
+- Update the 0.9.6.0 release-candidate changelog ([8e430614](https://github.com/jasminsehic/usrsctp/commit/8e430614fa37c80a0e9c2f8dd6c7d9d132e2320c)).
 
 ### Upstream development since 0.9.5.0
 

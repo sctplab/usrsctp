@@ -764,6 +764,8 @@ copyiniov(struct iovec *iovp, u_int iovcnt, struct iovec **iov, int error)
 		return (error);
 	iovlen = iovcnt * sizeof (struct iovec);
 	*iov = malloc(iovlen); /*, M_IOV, M_WAITOK); */
+	if (*iov == NULL)
+		return (ENOMEM);
 	error = copyin(iovp, *iov, iovlen);
 	if (error) {
 		free(*iov); /*, M_IOV); */
