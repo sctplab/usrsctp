@@ -2,7 +2,7 @@ name: Cross-platform CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, feature/devkitpro-ci]
   pull_request:
     branches: [master, release/0.9.6.0-candidate-upstream]
   workflow_dispatch:
@@ -448,8 +448,8 @@ jobs:
           ctest --test-dir build-mingw-x86 --output-on-failure
 
   remote-lab-tests:
-    name: FreeBSD - Remote test services (opt-in)
     if: vars.SCTP_LAB_ENABLED == 'true'
+    name: FreeBSD - Remote test services (opt-in)
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -688,3 +688,164 @@ jobs:
         ctest --test-dir cmake_build \
               -C ${{ matrix.config.cmake_build_type }} \
               --output-on-failure
+
+  devkitPro:
+    name: devkitPro - build and run Switch regression tests
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: devkitpro/devkita64:latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Check out switch2pc
+        uses: actions/checkout@v4
+        with:
+          repository: ctj01/switch2pc
+          ref: d6233d0504bbb40efac4c872eae0068faca44c85
+          path: switch2pc
+
+      - name: Enable optional Switch stdio output and live logs
+        if: ${{ false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > programs/stdio_switch.c <<'EOF'
+          #include <switch.h>
+          #include <stdarg.h>
+          #include <stdio.h>
+          #include <stddef.h>
+          #include <errno.h>
+          #include <string.h>
+
+          static int
+          switch_log_vprintf(const char *format, va_list args)
+          {
+              char buffer[2048];
+              int length = vsnprintf(buffer, sizeof(buffer), format, args);
+              if (length > 0) {
+                  size_t written = (size_t)length;
+                  if (written >= sizeof(buffer)) {
+                      written = sizeof(buffer) - 1;
+                  }
+                  svcOutputDebugString(buffer, written);
+              }
+              return length;
+          }
+
+          int
+          __wrap_printf(const char *format, ...)
+          {
+              va_list args;
+              int result;
+              va_start(args, format);
+              result = switch_log_vprintf(format, args);
+              va_end(args);
+              return result;
+          }
+
+          int
+          __wrap_fprintf(FILE *stream, const char *format, ...)
+          {
+              va_list args;
+              int result;
+              (void)stream;
+              va_start(args, format);
+              result = switch_log_vprintf(format, args);
+              va_end(args);
+              return result;
+          }
+
+          void
+          __wrap_perror(const char *prefix)
+          {
+              int error_number = errno;
+              const char *error_text = strerror(error_number);
+              char buffer[2048];
+              int length;
+
+              if (prefix != NULL && prefix[0] != '\0') {
+                  length = snprintf(buffer, sizeof(buffer), "%s: %s\n",
+                                    prefix, error_text);
+              } else {
+                  length = snprintf(buffer, sizeof(buffer), "%s\n",
+                                    error_text);
+              }
+              if (length > 0) {
+                  size_t written = (size_t)length;
+                  if (written >= sizeof(buffer)) {
+                      written = sizeof(buffer) - 1;
+                  }
+                  svcOutputDebugString(buffer, written);
+              }
+              errno = error_number;
+          }
+
+          EOF
+
+          sed -i \
+            -e 's@ > "$log" 2>&1$@ 2>\&1 | tee "$log"@' \
+            -e 's@^status=..$@status=${PIPESTATUS[0]}@' \
+            switch2pc/scripts/action_run.sh
+          grep -Fq '2>&1 | tee "$log"' switch2pc/scripts/action_run.sh
+          grep -Fq 'status=${PIPESTATUS[0]}' switch2pc/scripts/action_run.sh
+
+      - name: Build and install usrsctp and Switch regression applications
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export DEVKITPRO=/opt/devkitpro
+          sh .github/scripts/build-devkitpro.sh
+
+      - name: Build switch2pc once
+        shell: bash
+        working-directory: switch2pc
+        run: |
+          set -euo pipefail
+          scripts/setup_arm64_native.sh
+          S2PC_NO_TESTS=1 scripts/build.sh
+
+      - name: Run standard CTest applications
+        shell: bash
+        run: |
+          set -uo pipefail
+          total_tests=$(wc -l < build-switch-tests/manifest.tsv)
+          total=0
+          passed=0
+          failed=0
+          total_ms=0
+          while read -r name duration; do
+            [ -n "$name" ] || continue
+            total=$((total + 1))
+            start_ns=$(date +%s%N)
+            echo "::group::$name"
+            args=(--duration "$duration")
+            if switch2pc/scripts/action_run.sh "build-switch-tests/apps/$name.nro" "${args[@]}"; then
+              result=Passed
+            else
+              result=Failed
+            fi
+            end_ns=$(date +%s%N)
+            elapsed_ms=$(((end_ns - start_ns) / 1000000))
+            total_ms=$((total_ms + elapsed_ms))
+            if [ "$result" = Passed ]; then
+              passed=$((passed + 1))
+            else
+              failed=$((failed + 1))
+            fi
+            printf '%2d/%-2d Test #%-2d: %-48s %s %d.%02d sec\n' \
+              "$total" "$total_tests" "$total" "$name" "$result" \
+              "$((elapsed_ms / 1000))" "$(((elapsed_ms % 1000) / 10))"
+            echo "::endgroup::"
+          done < build-switch-tests/manifest.tsv
+
+          if [ "$total" -eq 0 ]; then
+            echo "::error::No Switch tests were present in the manifest"
+            exit 1
+          fi
+          printf '\n%s%% tests passed, %d tests failed out of %d\n' \
+            "$((passed * 100 / total))" "$failed" "$total"
+          printf 'Total Test time (real) = %d.%02d sec\n' \
+            "$((total_ms / 1000))" "$(((total_ms % 1000) / 10))"
+          [ "$failed" -eq 0 ]

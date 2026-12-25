@@ -93,6 +93,7 @@ if (sctp_inet6)
 endif ()
 
 option(sctp_werror "Treat warning as error" 1)
+option(sctp_pedantic "Enable pedantic compiler warnings" ON)
 
 option(sctp_build_shared_lib "Build USRSCTP as shared library" 0)
 
@@ -242,11 +243,17 @@ elseif (CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_C_COMPILER_ID MATCHES "Appl
 	if (CMAKE_SYSTEM_NAME STREQUAL "GNU")
 		# GNU Hurd uses the Hurd Thread Library; -pthread must be present
 		# for both compilation (_REENTRANT) and linking.
-		set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread -std=gnu99 -pedantic -Wall -Wextra")
+		set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread -std=gnu99 -Wall -Wextra")
+		if (sctp_pedantic)
+			set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pedantic")
+		endif ()
 		set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pthread")
 		set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -pthread")
 	else ()
-		set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=c99 -pedantic -Wall -Wextra")
+		set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=c99 -Wall -Wextra")
+		if (sctp_pedantic)
+			set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pedantic")
+		endif ()
 	endif ()
 
 	check_c_compiler_flag(-Wfloat-equal has_wfloat_equal)
