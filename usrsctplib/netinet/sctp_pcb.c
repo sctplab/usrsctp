@@ -3771,10 +3771,16 @@ sctp_inpcb_free(struct sctp_inpcb *inp, int immediate, int from)
 #ifdef SCTP_LOG_CLOSING
 	sctp_log_closing(inp, NULL, 0);
 #endif
+	/*
+	 * The info lock keeps the next endpoint in the list, and its reference
+	 * count, from changing while a waiting iterator moves on to it.
+	 */
+	SCTP_INP_INFO_WLOCK();
 	SCTP_ITERATOR_LOCK();
 	/* mark any iterators on the list or being processed */
 	sctp_iterator_inp_being_freed(inp);
 	SCTP_ITERATOR_UNLOCK();
+	SCTP_INP_INFO_WUNLOCK();
 
 	SCTP_ASOC_CREATE_LOCK(inp);
 	SCTP_INP_INFO_WLOCK();
