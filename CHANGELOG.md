@@ -14,6 +14,7 @@ This release candidate combines the 257 upstream commits after the [0.9.5.0 rele
 - Fixes partial-delivery, receive-queue, timer-start, and synchronous AF_CONN input races ([commit](https://github.com/jasminsehic/usrsctp/commit/c74875bb2a3c05e6fa6d6d5b843e94665f3d84fd)).
 - Restores T3 recovery when timer accounting drifts, without relying on a send-timer counter that can remain nonzero ([877208c3](https://github.com/jasminsehic/usrsctp/commit/877208c3b3)).
 - Corrects stream-reset response parsing and packed stream-list handling ([e93511cd](https://github.com/jasminsehic/usrsctp/commit/e93511cdd5), [e25e3f64](https://github.com/jasminsehic/usrsctp/commit/e25e3f645c), [cb5213bb](https://github.com/jasminsehic/usrsctp/commit/cb5213bb12), [candidate reset-ordering fix](https://github.com/jasminsehic/usrsctp/commit/396565f888dabfb83e3d8a144f5c4b30aa9f4abc), [candidate unordered-DATA fix](https://github.com/jasminsehic/usrsctp/commit/e2e68219d24e934d6bb78707c67d3395e2519f04)).
+- Fixes legacy unordered DATA accounting during Forward-TSN processing and adds a regression fuzz seed ([b51d8854](https://github.com/jasminsehic/usrsctp/commit/b51d885403da1c29992e3e7aac954930df073c5a)).
 
 ### Userspace callback lifecycle and concurrency
 
