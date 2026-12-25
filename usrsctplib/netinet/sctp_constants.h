@@ -803,6 +803,7 @@ extern void getwintimeofday(struct timeval *tv);
 #define SCTP_LOC_35 0x00000023
 #define SCTP_LOC_36 0x00000024
 #define SCTP_LOC_37 0x00000025
+#define SCTP_LOC_38 0x00000026
 
 /* Free assoc codes */
 #define SCTP_NORMAL_PROC      0
