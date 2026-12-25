@@ -32,6 +32,18 @@
 #include <netinet/sctp_pcb.h>
 
 /*
+ * A message whose last fragment was just moved is still the first one in its
+ * stream queue. It must not lock the scheduler, since the lock would then pass
+ * on to the next message of the same stream and the other streams would starve.
+ */
+static bool
+sctp_ss_is_partly_sent(struct sctp_stream_queue_pending *sp)
+{
+	return ((sp != NULL) && (sp->some_taken == 1) &&
+	        ((sp->length > 0) || (sp->msg_is_complete == 0)));
+}
+
+/*
  * Default simple round-robin algorithm.
  * Just iterates the streams in the order they appear.
  */
@@ -232,7 +244,7 @@ sctp_ss_default_scheduled(struct sctp_tcb *stcb,
 	asoc->ss_data.last_out_stream = strq;
 	if (asoc->idata_supported == 0) {
 		sp = TAILQ_FIRST(&strq->outqueue);
-		if ((sp != NULL) && (sp->some_taken == 1)) {
+		if (sctp_ss_is_partly_sent(sp)) {
 			asoc->ss_data.locked_on_sending = strq;
 		} else {
 			asoc->ss_data.locked_on_sending = NULL;
@@ -731,7 +743,7 @@ sctp_ss_fb_scheduled(struct sctp_tcb *stcb, struct sctp_nets *net SCTP_UNUSED,
 
 	if (asoc->idata_supported == 0) {
 		sp = TAILQ_FIRST(&strq->outqueue);
-		if ((sp != NULL) && (sp->some_taken == 1)) {
+		if (sctp_ss_is_partly_sent(sp)) {
 			asoc->ss_data.locked_on_sending = strq;
 		} else {
 			asoc->ss_data.locked_on_sending = NULL;
@@ -926,7 +938,7 @@ sctp_ss_fcfs_scheduled(struct sctp_tcb *stcb,
 	asoc->ss_data.last_out_stream = strq;
 	if (asoc->idata_supported == 0) {
 		sp = TAILQ_FIRST(&strq->outqueue);
-		if ((sp != NULL) && (sp->some_taken == 1)) {
+		if (sctp_ss_is_partly_sent(sp)) {
 			asoc->ss_data.locked_on_sending = strq;
 		} else {
 			asoc->ss_data.locked_on_sending = NULL;
