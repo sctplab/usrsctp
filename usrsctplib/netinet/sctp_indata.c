@@ -5840,9 +5840,19 @@ sctp_handle_forward_tsn(struct sctp_tcb *stcb,
 			TAILQ_FOREACH(control, &stcb->sctp_ep->read_queue, next) {
 				if ((control->sinfo_stream == sid) &&
 				    (SCTP_MID_EQ(asoc->idata_supported, control->mid, mid))) {
-					control->pdapi_aborted = 1;
-					control->end_added = 1;
-					if (control->on_strm_q == SCTP_ON_ORDERED) {
+					/*
+					 * A FORWARD-TSN can contain repeated stream/MID
+					 * entries for the same fragmented message. Only
+					 * abort partial delivery and notify the user once.
+					 */
+					if (control->pdapi_aborted == 0) {
+						control->pdapi_aborted = 1;
+						control->end_added = 1;
+						if (control->pdapi_started) {
+							control->pdapi_started = 0;
+							strm->pd_api_started = 0;
+						}
+						if (control->on_strm_q == SCTP_ON_ORDERED) {
 						TAILQ_REMOVE(&strm->inqueue, control, next_instrm);
 						if (asoc->size_on_all_streams >= control->length) {
 							asoc->size_on_all_streams -= control->length;
@@ -5866,12 +5876,13 @@ sctp_handle_forward_tsn(struct sctp_tcb *stcb,
 						      strm, control, control->on_strm_q);
 #endif
 					}
-					control->on_strm_q = 0;
-					sctp_ulp_notify(SCTP_NOTIFY_PARTIAL_DELVIERY_INDICATION,
-					                stcb,
-					                SCTP_PARTIAL_DELIVERY_ABORTED,
-					                (void *)control,
-					                SCTP_SO_NOT_LOCKED);
+						control->on_strm_q = 0;
+						sctp_ulp_notify(SCTP_NOTIFY_PARTIAL_DELVIERY_INDICATION,
+						                stcb,
+						                SCTP_PARTIAL_DELIVERY_ABORTED,
+						                (void *)control,
+						                SCTP_SO_NOT_LOCKED);
+					}
 					break;
 				} else if ((control->sinfo_stream == sid) &&
 					   SCTP_MID_GT(asoc->idata_supported, control->mid, mid)) {

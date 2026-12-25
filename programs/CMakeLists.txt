@@ -117,6 +117,10 @@ if (NOT WIN32)
 	list(APPEND check_programs test_callback_reentrancy.c)
 	list(APPEND check_programs test_close_race.c)
 	list(APPEND check_programs test_sync_conninput_reentrancy.c)
+	list(APPEND check_programs test_iterator_callback_dispatch.c)
+	list(APPEND check_programs test_unaccepted_callback.c)
+	list(APPEND check_programs test_unaccepted_callback_close_race.c)
+	list(APPEND check_programs test_blocking_receive_abandonment.c)
 endif ()
 
 foreach (source_file ${check_programs})
@@ -189,6 +193,14 @@ if (NOT WIN32)
 		test_iforward_tsn_accounting_r2
 		PROPERTIES LABELS "regression" TIMEOUT 30)
 	add_test(NAME test_sync_conninput_reentrancy COMMAND test_sync_conninput_reentrancy)
+	add_test(NAME test_iterator_callback_dispatch COMMAND test_iterator_callback_dispatch)
+	add_test(NAME test_unaccepted_callback COMMAND test_unaccepted_callback)
+	add_test(NAME test_unaccepted_callback_close_race_nothreads COMMAND test_unaccepted_callback_close_race)
+	add_test(NAME test_unaccepted_callback_close_race_threaded COMMAND test_unaccepted_callback_close_race threaded)
+	add_test(NAME test_unaccepted_callback_close_child_nothreads COMMAND test_unaccepted_callback_close_race close-child)
+	add_test(NAME test_unaccepted_callback_close_unaccepted_child_nothreads COMMAND test_unaccepted_callback_close_race close-unaccepted-child)
+	add_test(NAME test_unaccepted_callback_close_unaccepted_child_threaded COMMAND test_unaccepted_callback_close_race threaded close-unaccepted-child)
+	add_test(NAME test_blocking_receive_abandonment_interleave_zero COMMAND test_blocking_receive_abandonment)
 
 	add_test(NAME test_partial_delivery_race_ordered
 		COMMAND test_partial_delivery_race 20000 ordered)
@@ -208,7 +220,16 @@ if (NOT WIN32)
 		test_close_race_listen
 		test_recv_callback_deadlock
 		test_forward_tsn_callback_race
+		test_unaccepted_callback
+		test_unaccepted_callback_close_race_nothreads
+		test_unaccepted_callback_close_race_threaded
+		test_unaccepted_callback_close_child_nothreads
 		PROPERTIES LABELS "regression" TIMEOUT 300)
+
+	set_tests_properties(test_iterator_callback_dispatch
+		PROPERTIES LABELS "regression" TIMEOUT 30)
+	set_tests_properties(test_blocking_receive_abandonment_interleave_zero
+		PROPERTIES LABELS "regression" TIMEOUT 30)
 
 	set_tests_properties(test_sync_conninput_reentrancy
 		PROPERTIES LABELS "regression" TIMEOUT 15)

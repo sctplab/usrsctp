@@ -2181,7 +2181,29 @@ usrsctp_close(struct socket *so) {
 		ACCEPT_LOCK();
 		SOCK_LOCK(so);
 		so_mark_recv_callbacks_closing(so);
-		sorele(so);
+		if ((so->so_qstate & (SQ_INCOMP | SQ_COMP)) != 0 &&
+		    so->so_head != NULL) {
+			/*
+			 * An unaccepted child has no application-owned socket
+			 * reference to release. Remove it from the listener queue
+			 * and abort it instead; a queued callback may own the only
+			 * socket reference, which the dispatcher must release.
+			 */
+			if (so->so_qstate & SQ_COMP) {
+				TAILQ_REMOVE(&so->so_head->so_comp, so, so_list);
+				so->so_head->so_qlen--;
+			} else {
+				TAILQ_REMOVE(&so->so_head->so_incomp, so, so_list);
+				so->so_head->so_incqlen--;
+			}
+			so->so_qstate &= ~(SQ_INCOMP | SQ_COMP);
+			so->so_head = NULL;
+			SOCK_UNLOCK(so);
+			ACCEPT_UNLOCK();
+			soabort(so);
+		} else {
+			sorele(so);
+		}
 		if (conninput_defer_started)
 			sctp_conninput_drain();
 	}
