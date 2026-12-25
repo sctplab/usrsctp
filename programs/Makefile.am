@@ -31,6 +31,20 @@
 AM_CPPFLAGS = -I$(srcdir)/../usrsctplib
 EXTRA_DIST = \
     Makefile.nmake \
+    test_getaddrs.c \
+    test_reset_unordered.c \
+    test_reset_multiple.c \
+    test_recv_callback_deadlock.c \
+    test_forward_tsn_callback_race.c \
+    test_partial_delivery_race.c \
+    test_forward_tsn_accounting.c \
+    test_callback_reentrancy.c \
+    test_close_race.c \
+    test_sync_conninput_reentrancy.c \
+    test_iterator_callback_dispatch.c \
+    test_unaccepted_callback.c \
+    test_unaccepted_callback_close_race.c \
+    test_blocking_receive_abandonment.c \
     test_libmgmt.c \
     test_timer.c \
     tsctp.c \
@@ -55,6 +69,7 @@ EXTRA_DIST = \
     st_client.c
 
 noinst_PROGRAMS = \
+    test_getaddrs \
     test_libmgmt \
     test_timer \
     tsctp \
@@ -78,6 +93,8 @@ noinst_PROGRAMS = \
     http_client_upcall \
     st_client
 
+test_getaddrs_SOURCES = programs_helper.c test_getaddrs.c
+test_getaddrs_LDADD = ../usrsctplib/libusrsctp.la
 test_libmgmt_SOURCES = programs_helper.c test_libmgmt.c
 test_libmgmt_LDADD = ../usrsctplib/libusrsctp.la
 test_timer_SOURCES = programs_helper.c test_timer.c
@@ -120,3 +137,7 @@ http_client_upcall_SOURCES = programs_helper.c http_client_upcall.c
 http_client_upcall_LDADD = ../usrsctplib/libusrsctp.la
 st_client_SOURCES = programs_helper.c st_client.c
 st_client_LDADD = ../usrsctplib/libusrsctp.la
+
+if COND_INET
+TESTS = test_getaddrs
+endif

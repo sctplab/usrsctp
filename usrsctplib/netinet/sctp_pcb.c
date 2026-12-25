@@ -1322,7 +1322,7 @@ sctp_findassociation_ep_addr(struct sctp_inpcb **inp_p, struct sockaddr *remote,
 	struct sctp_inpcb *inp;
 	struct sctp_tcb *stcb = NULL;
 	struct sctp_nets *net;
-	uint16_t rport;
+	uint16_t rport = 0;
 
 	inp = *inp_p;
 	switch (remote->sa_family) {
@@ -3423,7 +3423,7 @@ sctp_inpcb_bind_locked(struct sctp_inpcb *inp, struct sockaddr *addr,
 			}
 		}
 	} else {
-		uint16_t first, last, candidate;
+		uint16_t first = 0, last = 0, candidate;
 		uint16_t count;
 
 #if defined(__Userspace__)
@@ -4380,7 +4380,9 @@ sctp_add_remote_addr(struct sctp_tcb *stcb, struct sockaddr *newaddr,
 		stcb->asoc.scope.site_scope = 1;
 		addr_inscope = 1;
 	}
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is a required association argument, dereferenced at function entry.
 	net->failure_threshold = stcb->asoc.def_net_failure;
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is a required association argument, dereferenced at function entry.
 	net->pf_threshold = stcb->asoc.def_net_pf_threshold;
 	if (addr_inscope == 0) {
 		net->dest_state = (SCTP_ADDR_REACHABLE |
@@ -4399,19 +4401,25 @@ sctp_add_remote_addr(struct sctp_tcb *stcb, struct sockaddr *newaddr,
 	net->rto_needed = 1;
 	net->RTO = 0;
 	net->RTO_measured = 0;
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is a required association argument, dereferenced at function entry.
 	stcb->asoc.numnets++;
 	net->ref_count = 1;
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is a required association argument, dereferenced at function entry.
 	net->cwr_window_tsn = net->last_cwr_tsn = stcb->asoc.sending_seq - 1;
 	net->port = port;
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is a required association argument, dereferenced at function entry.
 	net->dscp = stcb->asoc.default_dscp;
 #ifdef INET6
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is a required association argument, dereferenced at function entry.
 	net->flowlabel = stcb->asoc.default_flowlabel;
 #endif
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is a required association argument, dereferenced at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_DONOT_HEARTBEAT)) {
 		net->dest_state |= SCTP_ADDR_NOHB;
 	} else {
 		net->dest_state &= ~SCTP_ADDR_NOHB;
 	}
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is a required association argument, dereferenced at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_DO_NOT_PMTUD)) {
 		net->dest_state |= SCTP_ADDR_NO_PMTUD;
 	} else {

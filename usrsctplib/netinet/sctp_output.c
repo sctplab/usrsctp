@@ -74,6 +74,12 @@
 #if defined(__Userspace__) && defined(INET6)
 #include <netinet6/sctp6_var.h>
 #endif
+#if defined(__Userspace__) && defined(INET6)
+struct sctp_route_in6 {
+	sctp_rtentry_t *ro_rt;
+	struct sockaddr_in6 ro_dst;
+};
+#endif
 #if defined(_WIN32) && defined(__MINGW32__)
 #include <minmax.h>
 #endif
@@ -3557,9 +3563,9 @@ sctp_find_cmsg(int c_type, void *data, struct mbuf *control, size_t cpsize)
 #else
 	struct cmsghdr cmh;
 #endif
-	struct sctp_sndinfo sndinfo;
+	struct sctp_sndinfo sndinfo = { 0 };
 	struct sctp_prinfo prinfo;
-	struct sctp_authinfo authinfo;
+	struct sctp_authinfo authinfo = { 0 };
 	int tot_len, rem_len, cmsg_data_len, cmsg_data_off, off;
 	bool found;
 
@@ -4513,7 +4519,11 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 	{
 		uint32_t flowlabel, flowinfo;
 		struct ip6_hdr *ip6h;
+#if defined(__Userspace__)
+		struct sctp_route_in6 ip6route;
+#else
 		struct route_in6 ip6route;
+#endif
 #if !defined(__Userspace__)
 		struct ifnet *ifp;
 #endif
@@ -5042,7 +5052,13 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 		/* Don't alloc/free for each packet */
 		if ((buffer = malloc(packet_length)) != NULL) {
 			m_copydata(m, 0, packet_length, buffer);
+#if defined(__Userspace__)
+			sctp_conn_output_enter();
+#endif
 			ret = SCTP_BASE_VAR(conn_output)(sconn->sconn_addr, buffer, packet_length, tos_value, nofragment_flag);
+#if defined(__Userspace__)
+			sctp_conn_output_leave();
+#endif
 			free(buffer);
 		} else {
 			ret = ENOMEM;
@@ -7267,6 +7283,11 @@ sctp_sendall_iterator(struct sctp_inpcb *inp, struct sctp_tcb *stcb, void *ptr,
 		m = NULL;
 	}
 	SCTP_TCB_LOCK_ASSERT(stcb);
+	if (stcb->asoc.state & (SCTP_STATE_ABOUT_TO_BE_FREED | SCTP_STATE_WAS_ABORTED)) {
+		sctp_m_freem(m);
+		m = NULL;
+		goto no_chunk_output;
+	}
 	if (stcb->asoc.alternate) {
 		net = stcb->asoc.alternate;
 	} else {
@@ -7433,7 +7454,7 @@ sctp_sendall_completes(void *ptr, uint32_t val SCTP_UNUSED)
 }
 
 static struct mbuf *
-sctp_copy_out_all(struct uio *uio, ssize_t len)
+sctp_copy_out_all(sctp_uio_t *uio, ssize_t len)
 {
 	struct mbuf *ret, *at;
 	ssize_t left, willcpy, cancpy, error;
@@ -7475,7 +7496,7 @@ sctp_copy_out_all(struct uio *uio, ssize_t len)
 }
 
 static int
-sctp_sendall(struct sctp_inpcb *inp, struct uio *uio, struct mbuf *m,
+sctp_sendall(struct sctp_inpcb *inp, sctp_uio_t *uio, struct mbuf *m,
     struct sctp_nonpad_sndrcvinfo *srcv)
 {
 	struct sctp_copy_all *ca;
@@ -7486,12 +7507,12 @@ sctp_sendall(struct sctp_inpcb *inp, struct uio *uio, struct mbuf *m,
 	if (uio != NULL) {
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-		sndlen = uio->uio_resid;
+		sndlen = SCTP_UIO_RESID(uio);
 #else
 		sndlen = uio_resid(uio);
 #endif
 #else
-		sndlen = uio->uio_resid;
+		sndlen = SCTP_UIO_RESID(uio);
 #endif
 	} else {
 		sndlen = 0;
@@ -10380,6 +10401,11 @@ sctp_chunk_retransmission(struct sctp_inpcb *inp,
 					/* Nope, not the net in question */
 					continue;
 				}
+				if (fwd->data == NULL) {
+					SCTP_PRINTF("TSN:%x fwd->snd_count:%d fwd->sent:%d can't retran - no data\n",
+					            fwd->rec.data.tsn, fwd->snd_count, fwd->sent);
+					continue;
+				}
 				if (data_auth_reqd && (auth == NULL)) {
 					dmtu = sctp_get_auth_chunk_len(stcb->asoc.peer_hmac_id);
 				} else
@@ -10926,7 +10952,7 @@ sctp_output(
 	}
 	return (sctp_sosend(inp->sctp_socket,
 			    addr,
-			    (struct uio *)NULL,
+			    (sctp_uio_t *)NULL,
 			    m,
 			    control,
 #if defined(__APPLE__) && !defined(__Userspace__)
@@ -12087,7 +12113,13 @@ sctp_send_resp_msg(struct sockaddr *src, struct sockaddr *dst,
 		/* Don't alloc/free for each packet */
 		if ((buffer = malloc(len)) != NULL) {
 			m_copydata(o_pak, 0, len, buffer);
+#if defined(__Userspace__)
+			sctp_conn_output_enter();
+#endif
 			ret = SCTP_BASE_VAR(conn_output)(sconn->sconn_addr, buffer, len, 0, 0);
+#if defined(__Userspace__)
+			sctp_conn_output_leave();
+#endif
 			free(buffer);
 		} else {
 			ret = ENOMEM;
@@ -12251,9 +12283,13 @@ sctp_send_hb(struct sctp_tcb *stcb, struct sctp_nets *net,int so_locked)
 #endif
 #if defined(__Userspace__)
 	case AF_CONN:
-		memcpy(hb->heartbeat.hb_info.address,
-		       &net->ro._l_addr.sconn.sconn_addr,
-		       sizeof(net->ro._l_addr.sconn.sconn_addr));
+		/*
+		 * Don't put the AF_CONN address on the wire, in case this
+		 * is critical for the application. The peer only echoes
+		 * the heartbeat information back, so the address can be
+		 * recovered from the path the HEARTBEAT ACK is received
+		 * on.
+		 */
 		break;
 #endif
 	default:
@@ -13187,7 +13223,7 @@ sctp_send_operr_to(struct sockaddr *src, struct sockaddr *dst,
 }
 
 static struct mbuf *
-sctp_copy_resume(struct uio *uio,
+sctp_copy_resume(sctp_uio_t *uio,
 		 int max_send_len,
 #if defined(__FreeBSD__) || defined(__Userspace__)
 		 int user_marks_eor,
@@ -13216,12 +13252,12 @@ sctp_copy_resume(struct uio *uio,
 
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-	left = (int)min(uio->uio_resid, max_send_len);
+	left = (int)min(SCTP_UIO_RESID(uio), max_send_len);
 #else
 	left = (int)min(uio_resid(uio), max_send_len);
 #endif
 #else
-	left = (int)min(uio->uio_resid, max_send_len);
+	left = (int)min(SCTP_UIO_RESID(uio), max_send_len);
 #endif
 	/* Always get a header just in case */
 	head = sctp_get_mbuf_for_msg(left, 0, M_WAITOK, 0, MT_DATA);
@@ -13276,7 +13312,7 @@ sctp_copy_resume(struct uio *uio,
 
 static int
 sctp_copy_one(struct sctp_stream_queue_pending *sp,
-              struct uio *uio,
+              sctp_uio_t *uio,
               int resv_upfront)
 {
 #if defined(__FreeBSD__) || defined(__Userspace__)
@@ -13347,7 +13383,7 @@ static struct sctp_stream_queue_pending *
 sctp_copy_it_in(struct sctp_tcb *stcb,
     struct sctp_association *asoc,
     struct sctp_nonpad_sndrcvinfo *srcv,
-    struct uio *uio,
+    sctp_uio_t *uio,
     struct sctp_nets *net,
     ssize_t max_send_len,
     int user_marks_eor,
@@ -13382,21 +13418,21 @@ sctp_copy_it_in(struct sctp_tcb *stcb,
 	sp->sid = srcv->sinfo_stream;
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-	sp->length = (uint32_t)min(uio->uio_resid, max_send_len);
+	sp->length = (uint32_t)min(SCTP_UIO_RESID(uio), max_send_len);
 #else
 	sp->length = (uint32_t)min(uio_resid(uio), max_send_len);
 #endif
 #else
-	sp->length = (uint32_t)min(uio->uio_resid, max_send_len);
+	sp->length = (uint32_t)min(SCTP_UIO_RESID(uio), max_send_len);
 #endif
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-	if ((sp->length == (uint32_t)uio->uio_resid) &&
+	if ((sp->length == (uint32_t)SCTP_UIO_RESID(uio)) &&
 #else
 	if ((sp->length == (uint32_t)uio_resid(uio)) &&
 #endif
 #else
-	if ((sp->length == (uint32_t)uio->uio_resid) &&
+	if ((sp->length == (uint32_t)SCTP_UIO_RESID(uio)) &&
 #endif
 	    ((user_marks_eor == 0) ||
 	     (srcv->sinfo_flags & SCTP_EOF) ||
@@ -13455,7 +13491,7 @@ out_now:
 int
 sctp_sosend(struct socket *so,
             struct sockaddr *addr,
-            struct uio *uio,
+            sctp_uio_t *uio,
             struct mbuf *top,
             struct mbuf *control,
 #if defined(__APPLE__) && !defined(__Userspace__)
@@ -13535,7 +13571,7 @@ sctp_sosend(struct socket *so,
 int
 sctp_lower_sosend(struct socket *so,
                   struct sockaddr *addr,
-                  struct uio *uio,
+                  sctp_uio_t *uio,
                   struct mbuf *top,
                   struct mbuf *control,
                   int flags,
@@ -13558,10 +13594,10 @@ sctp_lower_sosend(struct socket *so,
 #endif
 	struct timeval now;
 	struct sctp_block_entry be;
-	struct sctp_inpcb *inp;
+	struct sctp_inpcb *inp = NULL;
 	struct sctp_tcb *stcb = NULL;
 	struct sctp_nets *net;
-	struct sctp_association *asoc;
+	struct sctp_association *asoc = NULL;
 	struct sctp_inpcb *t_inp;
 	struct sctp_nonpad_sndrcvinfo *sndrcvninfo;
 	ssize_t sndlen = 0, max_len, local_add_more;
@@ -13641,24 +13677,24 @@ sctp_lower_sosend(struct socket *so,
 	if (uio != NULL) {
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-		if (uio->uio_resid < 0) {
+		if (SCTP_UIO_RESID(uio) < 0) {
 #else
 		if (uio_resid(uio) < 0) {
 #endif
 #else
-		if (uio->uio_resid < 0) {
+		if (SCTP_UIO_RESID(uio) < 0) {
 #endif
 			error = EINVAL;
 			goto out_unlocked;
 		}
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-		sndlen = uio->uio_resid;
+		sndlen = SCTP_UIO_RESID(uio);
 #else
 		sndlen = uio_resid(uio);
 #endif
 #else
-		sndlen = uio->uio_resid;
+		sndlen = SCTP_UIO_RESID(uio);
 #endif
 	} else {
 		sndlen = SCTP_HEADER_LEN(top);
@@ -14256,6 +14292,20 @@ skip_preblock:
 				} else {
 					error = ENOTCONN;
 				}
+				if (sp != NULL) {
+					/* Free data copied before the abort. */
+					if (sp->data != NULL) {
+						sctp_m_freem(sp->data);
+						sp->data = NULL;
+					}
+					/* Release the destination reference. */
+					if (sp->net != NULL) {
+						sctp_free_remote_addr(sp->net);
+						sp->net = NULL;
+					}
+					/* Free the pending message structure. */
+					sctp_free_a_strmoq(stcb, sp, SCTP_SO_LOCKED);
+				}
 				goto out;
 			}
 			if (error != 0) {
@@ -14336,12 +14386,12 @@ skip_preblock:
 
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-		while (uio->uio_resid > 0) {
+		while (SCTP_UIO_RESID(uio) > 0) {
 #else
 		while (uio_resid(uio) > 0) {
 #endif
 #else
-		while (uio->uio_resid > 0) {
+		while (SCTP_UIO_RESID(uio) > 0) {
 #endif
 			/* How much room do we have? */
 			struct mbuf *new_tail, *mm;
@@ -14356,12 +14406,12 @@ skip_preblock:
 			    ((max_len > 0 ) && (SCTP_SB_LIMIT_SND(so) < SCTP_BASE_SYSCTL(sctp_add_more_threshold))) ||
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-			    (uio->uio_resid <= max_len)) {
+			    (SCTP_UIO_RESID(uio) <= max_len)) {
 #else
 			    (uio_resid(uio) <= max_len)) {
 #endif
 #else
-			    (uio->uio_resid <= max_len)) {
+			    (SCTP_UIO_RESID(uio) <= max_len)) {
 #endif
 				SCTP_TCB_UNLOCK(stcb);
 #if defined(__APPLE__) && !defined(__Userspace__)
@@ -14419,12 +14469,12 @@ skip_preblock:
 				/* Did we reach EOR? */
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-				if ((uio->uio_resid == 0) &&
+				if ((SCTP_UIO_RESID(uio) == 0) &&
 #else
 				if ((uio_resid(uio) == 0) &&
 #endif
 #else
-				if ((uio->uio_resid == 0) &&
+				if ((SCTP_UIO_RESID(uio) == 0) &&
 #endif
 				    ((user_marks_eor == 0) ||
 				     (sinfo_flags & SCTP_EOF) ||
@@ -14444,12 +14494,12 @@ skip_preblock:
 
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-			if (uio->uio_resid == 0) {
+			if (SCTP_UIO_RESID(uio) == 0) {
 #else
 			if (uio_resid(uio) == 0) {
 #endif
 #else
-			if (uio->uio_resid == 0) {
+			if (SCTP_UIO_RESID(uio) == 0) {
 #endif
 				/* got it all? */
 				continue;
@@ -14575,14 +14625,14 @@ skip_preblock:
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
 					sctp_log_block(SCTP_BLOCK_LOG_INTO_BLK,
-					               asoc, uio->uio_resid);
+					               asoc, SCTP_UIO_RESID(uio));
 #else
 					sctp_log_block(SCTP_BLOCK_LOG_INTO_BLK,
 					               asoc, uio_resid(uio));
 #endif
 #else
 					sctp_log_block(SCTP_BLOCK_LOG_INTO_BLK,
-					               asoc, uio->uio_resid);
+					               asoc, SCTP_UIO_RESID(uio));
 #endif
 				}
 				be.error = 0;
@@ -14668,12 +14718,12 @@ skip_preblock:
 		}
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-		if (uio->uio_resid == 0) {
+		if (SCTP_UIO_RESID(uio) == 0) {
 #else
 		if (uio_resid(uio) == 0) {
 #endif
 #else
-		if (uio->uio_resid == 0) {
+		if (SCTP_UIO_RESID(uio) == 0) {
 #endif
 			got_all_of_the_send = true;
 		}

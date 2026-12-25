@@ -35,6 +35,10 @@
 extern "C" {
 #endif
 
+#if defined(__QNX__) && !defined(_QNX_SOURCE)
+#define _QNX_SOURCE
+#endif
+
 #include <errno.h>
 #include <sys/types.h>
 #ifdef _WIN32
@@ -120,7 +124,9 @@ struct sctp_common_header {
  * tune with other sockaddr_* structures.
  */
 #if defined(__APPLE__) || defined(__Bitrig__) || defined(__DragonFly__) || \
-    defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || \
+    defined(__QNX__) || defined(__GNU__) || defined(__gnu_hurd__) || \
+    defined(__SWITCH__)
 struct sockaddr_conn {
 	uint8_t sconn_len;
 	uint8_t sconn_family;
@@ -567,6 +573,9 @@ struct sctp_event_subscribe {
 /* Pluggable Stream Scheduling Socket option */
 #define SCTP_PLUGGABLE_SS               0x00001203
 #define SCTP_SS_VALUE                   0x00001204
+
+/* I-DATA interleaving support */
+#define SCTP_INTERLEAVING_SUPPORTED     0x00001206 /* struct sctp_assoc_value */
 
 /*
  * read-only options

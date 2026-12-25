@@ -48,8 +48,230 @@
 #include <netinet/sctp_timer.h>
 #include <netinet/sctp_indata.h>
 #include <netinet/sctp_auth.h>
+
+#if defined(__Userspace__)
+/*
+ * Receive callbacks must not run while packet processing is using stream or
+ * read-queue entries. Queue independent callback arguments while holding the
+ * TCB lock, then dispatch them at the outer input/timer/API safe points.
+ *
+ * The TCB reference keeps the association and endpoint alive for the whole
+ * drain. Each event takes a socket reference while the TCB still points at it.
+ */
+#if defined(_WIN32)
+#define SCTP_RECV_CALLBACK_THREAD_ID() GetCurrentThreadId()
+#define SCTP_RECV_CALLBACK_THREAD_EQUAL(a, b) ((a) == (b))
+#else
+#define SCTP_RECV_CALLBACK_THREAD_ID() pthread_self()
+#define SCTP_RECV_CALLBACK_THREAD_EQUAL(a, b) pthread_equal((a), (b))
+#endif
+
+struct sctp_recv_callback {
+	struct sctp_recv_callback *next;
+	struct socket *so;
+	int (*callback)(struct socket *, union sctp_sockstore, void *, size_t,
+	                struct sctp_rcvinfo, int, void *);
+	union sctp_sockstore addr;
+	void *buffer;
+	size_t length;
+	struct sctp_rcvinfo rcv;
+	int flags;
+	void *ulp_info;
+};
+
+static TAILQ_HEAD(, sctp_tcb) sctp_recv_callback_pending =
+    TAILQ_HEAD_INITIALIZER(sctp_recv_callback_pending);
+
+static int
+sctp_queue_recv_callback(struct sctp_tcb *stcb, struct socket *so,
+                         union sctp_sockstore addr, void *buffer,
+                         size_t length, struct sctp_rcvinfo rcv, int flags)
+{
+	struct sctp_recv_callback *event;
+
+	SCTP_TCB_LOCK_ASSERT(stcb);
+	if ((so == NULL) || (stcb->sctp_ep->recv_callback == NULL)) {
+		free(buffer);
+		return (0);
+	}
+	event = malloc(sizeof(*event));
+	if (event == NULL) {
+		free(buffer);
+		return (0);
+	}
+	/*
+	 * sotryref_callback() is safe here: the TCB lock guarantees that so is still
+	 * the socket attached to this association while the reference is taken.
+	 */
+	if (!sotryref_callback(so, stcb->sctp_ep)) {
+		free(event);
+		free(buffer);
+		return (0);
+	}
+	memset(event, 0, sizeof(*event));
+	event->so = so;
+	event->callback = stcb->sctp_ep->recv_callback;
+	event->addr = addr;
+	event->buffer = buffer;
+	event->length = length;
+	event->rcv = rcv;
+	event->flags = flags;
+	event->ulp_info = stcb->sctp_ep->ulp_info;
+
+	if (stcb->recv_callback_tail != NULL) {
+		stcb->recv_callback_tail->next = event;
+	} else {
+		stcb->recv_callback_head = event;
+	}
+	stcb->recv_callback_tail = event;
+
+	if (stcb->recv_callback_active == 0) {
+		stcb->recv_callback_active = 1;
+		stcb->recv_callback_thread = SCTP_RECV_CALLBACK_THREAD_ID();
+		stcb->recv_callback_inp = stcb->sctp_ep;
+		SCTP_INP_INCR_REF(stcb->recv_callback_inp);
+		atomic_add_int(&stcb->asoc.refcnt, 1);
+		/* The pending-list lock is released before taking any TCB lock. */
+		ACCEPT_LOCK();
+		TAILQ_INSERT_TAIL(&sctp_recv_callback_pending, stcb,
+		                  recv_callback_pending);
+		ACCEPT_UNLOCK();
+	}
+	return (1);
+}
+
+static void
+sctp_dispatch_one_recv_callback_queue(struct sctp_tcb *stcb)
+{
+	struct sctp_recv_callback *event;
+
+	SCTP_TCB_LOCK(stcb);
+	for (;;) {
+		event = stcb->recv_callback_head;
+		if (event == NULL) {
+			struct sctp_inpcb *inp;
+
+			stcb->recv_callback_tail = NULL;
+			stcb->recv_callback_active = 0;
+			inp = stcb->recv_callback_inp;
+			stcb->recv_callback_inp = NULL;
+			SCTP_INP_DECR_REF(inp);
+			atomic_subtract_int(&stcb->asoc.refcnt, 1);
+			SCTP_TCB_UNLOCK(stcb);
+			return;
+		}
+		stcb->recv_callback_head = event->next;
+		if (stcb->recv_callback_head == NULL) {
+			stcb->recv_callback_tail = NULL;
+		}
+		/*
+		 * Serialize callback start with close. Events queued before close
+		 * must not be delivered after close has been requested. Taking the
+		 * socket lock here uses the same TCB-before-socket order as
+		 * sctp_queue_recv_callback().
+		 */
+		SOCK_LOCK(event->so);
+		if (atomic_fetchadd_int(&stcb->recv_callback_inp->recv_callback_closing, 0) != 0) {
+			SOCK_UNLOCK(event->so);
+			SCTP_TCB_UNLOCK(stcb);
+			free(event->buffer);
+			ACCEPT_LOCK();
+			SOCK_LOCK(event->so);
+			sorele(event->so);
+			free(event);
+			SCTP_TCB_LOCK(stcb);
+			continue;
+		}
+		SOCK_UNLOCK(event->so);
+		SCTP_TCB_UNLOCK(stcb);
+
+		/* No SCTP locks are held while application code runs. */
+		event->callback(event->so, event->addr, event->buffer,
+		                event->length, event->rcv, event->flags,
+		                event->ulp_info);
+
+		/*
+		 * sorele() may run sofree(), which calls sctp_close() and needs
+		 * the TCB lock. Release the socket reference before reacquiring it.
+		 */
+		ACCEPT_LOCK();
+		SOCK_LOCK(event->so);
+		sorele(event->so);
+		free(event);
+
+		SCTP_TCB_LOCK(stcb);
+	}
+}
+
+void
+sctp_dispatch_recv_callbacks(void)
+{
+	struct sctp_tcb *stcb, *next;
+	int saved_errno = errno;
+#if defined(_WIN32)
+	DWORD current_thread = SCTP_RECV_CALLBACK_THREAD_ID();
+#else
+	pthread_t current_thread = SCTP_RECV_CALLBACK_THREAD_ID();
+#endif
+
+	for (;;) {
+		stcb = NULL;
+		ACCEPT_LOCK();
+		TAILQ_FOREACH_SAFE(stcb, &sctp_recv_callback_pending,
+		                   recv_callback_pending, next) {
+			if (SCTP_RECV_CALLBACK_THREAD_EQUAL(stcb->recv_callback_thread,
+			                                    current_thread)) {
+				TAILQ_REMOVE(&sctp_recv_callback_pending, stcb,
+				             recv_callback_pending);
+				break;
+			}
+		}
+		ACCEPT_UNLOCK();
+		if (stcb == NULL) {
+			errno = saved_errno;
+			return;
+		}
+		/*
+		 * Only the thread that queued the first event for this
+		 * association drains it. A different input thread must be able
+		 * to return while an application callback waits for it.
+		 */
+		sctp_dispatch_one_recv_callback_queue(stcb);
+	}
+}
+#endif
+
 #include <netinet/sctp_asconf.h>
 #include <netinet/sctp_bsd_addr.h>
+
+#if defined(SCTP_TIMER_TRACE) && defined(__Userspace__)
+#include <pthread.h>
+#include <stdio.h>
+#define SCTP_TIMER_TRACE_LOG(event, tmr) \
+	fprintf(stderr, "SCTP_TIMER event=%s tid=%llu timer=%p self=%p type=%d ep=%p tcb=%p net=%p ticks=%u stopped_from=0x%x\n", \
+	        event, (unsigned long long)pthread_self(), (void *)(tmr), (tmr)->self, \
+	        (tmr)->type, (tmr)->ep, (tmr)->tcb, (tmr)->net, \
+	        (tmr)->ticks, (tmr)->stopped_from)
+#define SCTP_TIMER_TRACE_ASSOC(event, tmr, inp, stcb) \
+	fprintf(stderr, "SCTP_TIMER_ASSOC event=%s tid=%llu timer=%p type=%d timer_ep=%p local_ep=%p assoc_ep=%p stcb=%p state=0x%x refcnt=%u\n", \
+	        event, (unsigned long long)pthread_self(), (void *)(tmr), (tmr)->type, \
+	        (tmr)->ep, (void *)(inp), (stcb) ? (void *)(stcb)->sctp_ep : NULL, \
+	        (void *)(stcb), (stcb) ? (stcb)->asoc.state : 0, \
+	        (stcb) ? (unsigned int)(stcb)->asoc.refcnt : 0)
+#else
+#define SCTP_TIMER_TRACE_LOG(event, tmr) ((void)0)
+#define SCTP_TIMER_TRACE_ASSOC(event, tmr, inp, stcb) ((void)0)
+#endif
+
+#if defined(SCTP_TIMER_TRACE) && defined(__Userspace__)
+#define SCTP_ADDR_WQ_TRACE(event, asc, count, result) \
+	fprintf(stderr, "SCTP_ADDR_WQ event=%s tid=%llu asc=%p count=%u result=%d queue=%p\n", \
+	        event, (unsigned long long)pthread_self(), (void *)(asc), \
+	        (unsigned int)(count), (int)(result), (void *)&SCTP_BASE_INFO(addr_wq))
+#else
+#define SCTP_ADDR_WQ_TRACE(event, asc, count, result) ((void)0)
+#endif
+
 #if defined(__Userspace__)
 #include <netinet/sctp_constants.h>
 #endif
@@ -1680,6 +1902,9 @@ sctp_iterator_worker(void)
 		CURVNET_SET(it->vn);
 #endif
 		sctp_iterator_work(it);
+#if defined(__Userspace__)
+		sctp_dispatch_recv_callbacks();
+#endif
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 		CURVNET_RESTORE();
 #endif
@@ -1702,14 +1927,17 @@ sctp_handle_addr_wq(void)
 	struct sctp_laddr *wi, *nwi;
 	struct sctp_asconf_iterator *asc;
 
+	SCTP_ADDR_WQ_TRACE("handler-enter", NULL, 0, 0);
 	SCTP_MALLOC(asc, struct sctp_asconf_iterator *,
 		    sizeof(struct sctp_asconf_iterator), SCTP_M_ASC_IT);
 	if (asc == NULL) {
+		SCTP_ADDR_WQ_TRACE("allocation-failed", NULL, 0, 0);
 		/* Try later, no memory */
 		sctp_timer_start(SCTP_TIMER_TYPE_ADDR_WQ,
 				 (struct sctp_inpcb *)NULL,
 				 (struct sctp_tcb *)NULL,
 				 (struct sctp_nets *)NULL);
+		SCTP_ADDR_WQ_TRACE("handler-exit-rescheduled", NULL, 0, 0);
 		return;
 	}
 	LIST_INIT(&asc->list_of_work);
@@ -1721,11 +1949,14 @@ sctp_handle_addr_wq(void)
 		asc->cnt++;
 	}
 
+	SCTP_ADDR_WQ_TRACE("work-detached", asc, asc->cnt, 0);
 	if (asc->cnt == 0) {
 		SCTP_FREE(asc, SCTP_M_ASC_IT);
+		SCTP_ADDR_WQ_TRACE("handler-exit-empty", NULL, 0, 0);
 	} else {
 		int ret;
 
+		SCTP_ADDR_WQ_TRACE("iterator-submit-enter", asc, asc->cnt, 0);
 		ret = sctp_initiate_iterator(sctp_asconf_iterator_ep,
 		                             sctp_asconf_iterator_stcb,
 		                             NULL, /* No ep end for boundall */
@@ -1734,16 +1965,20 @@ sctp_handle_addr_wq(void)
 		                             SCTP_ASOC_ANY_STATE,
 		                             (void *)asc, 0,
 		                             sctp_asconf_iterator_end, NULL, 0);
+		SCTP_ADDR_WQ_TRACE("iterator-submit-exit", asc, asc->cnt, ret);
 		if (ret) {
 			SCTP_PRINTF("Failed to initiate iterator for handle_addr_wq\n");
 			/* Freeing if we are stopping or put back on the addr_wq. */
 			if (SCTP_BASE_VAR(sctp_pcb_initialized) == 0) {
+				SCTP_ADDR_WQ_TRACE("iterator-failed-shutdown-cleanup", asc, asc->cnt, ret);
 				sctp_asconf_iterator_end(asc, 0);
 			} else {
+				SCTP_ADDR_WQ_TRACE("iterator-failed-requeue-enter", asc, asc->cnt, ret);
 				LIST_FOREACH(wi, &asc->list_of_work, sctp_nxt_addr) {
 					LIST_INSERT_HEAD(&SCTP_BASE_INFO(addr_wq), wi, sctp_nxt_addr);
 				}
 				SCTP_FREE(asc, SCTP_M_ASC_IT);
+				SCTP_ADDR_WQ_TRACE("iterator-failed-requeue-exit", NULL, 0, ret);
 			}
 		}
 	}
@@ -1802,7 +2037,6 @@ sctp_timeout_handler(void *t)
 	 * function returns.
 	 */
 	tmr = (struct sctp_timer *)t;
-	inp = (struct sctp_inpcb *)tmr->ep;
 	stcb = (struct sctp_tcb *)tmr->tcb;
 	net = (struct sctp_nets *)tmr->net;
 #if defined(__FreeBSD__) && !defined(__Userspace__)
@@ -1810,6 +2044,30 @@ sctp_timeout_handler(void *t)
 	NET_EPOCH_ENTER(et);
 #endif
 	released_asoc_reference = false;
+
+	/*
+	 * Serialize with association migration before reading the endpoint.
+	 * Migration updates both stcb->sctp_ep and the timer's endpoint
+	 * reference while holding the TCB lock.
+	 */
+	if (stcb != NULL) {
+		SCTP_TCB_LOCK(stcb);
+		inp = stcb->sctp_ep;
+	} else {
+		inp = (struct sctp_inpcb *)tmr->ep;
+		if (inp != NULL) {
+			SCTP_INP_WLOCK(inp);
+		} else {
+			SCTP_ADDR_WQ_TRACE("lock-acquire-enter", NULL, 0, 0);
+			SCTP_WQ_ADDR_LOCK();
+			SCTP_ADDR_WQ_TRACE("lock-acquired", NULL, 0, 0);
+		}
+	}
+	SCTP_TIMER_TRACE_LOG("handler-enter", tmr);
+	SCTP_TIMER_TRACE_ASSOC("handler-snapshot", tmr, inp, stcb);
+	if (stcb != NULL) {
+		SCTP_TIMER_TRACE_ASSOC("handler-locked", tmr, inp, stcb);
+	}
 
 #ifdef SCTP_AUDITING_ENABLED
 	sctp_audit_log(0xF0, (uint8_t) tmr->type);
@@ -1824,26 +2082,18 @@ sctp_timeout_handler(void *t)
 	type = tmr->type;
 	KASSERT(stcb == NULL || stcb->sctp_ep == inp,
 	        ("sctp_timeout_handler of type %d: inp = %p, stcb->sctp_ep %p",
-	         type, stcb, stcb->sctp_ep));
-	tmr->stopped_from = 0xa001;
-	if ((stcb != NULL) && (stcb->asoc.state == SCTP_STATE_EMPTY)) {
-		SCTPDBG(SCTP_DEBUG_TIMER2,
-		        "Timer type %d handler exiting due to CLOSED association.\n",
-		        type);
-		goto out_decr;
-	}
+	         type, inp, stcb->sctp_ep));
 	tmr->stopped_from = 0xa002;
 	SCTPDBG(SCTP_DEBUG_TIMER2, "Timer type %d goes off.\n", type);
 	if (!SCTP_OS_TIMER_ACTIVE(&tmr->timer)) {
 		SCTPDBG(SCTP_DEBUG_TIMER2,
 			"Timer type %d handler exiting due to not being active.\n",
 			type);
-		goto out_decr;
+		goto out;
 	}
 
 	tmr->stopped_from = 0xa003;
-	if (stcb) {
-		SCTP_TCB_LOCK(stcb);
+	if (stcb != NULL) {
 		/*
 		 * Release reference so that association can be freed if
 		 * necessary below.
@@ -1857,12 +2107,9 @@ sctp_timeout_handler(void *t)
 			SCTPDBG(SCTP_DEBUG_TIMER2,
 			        "Timer type %d handler exiting due to CLOSED association.\n",
 			        type);
+			SCTP_OS_TIMER_DEACTIVATE(&tmr->timer);
 			goto out;
 		}
-	} else if (inp != NULL) {
-		SCTP_INP_WLOCK(inp);
-	} else {
-		SCTP_WQ_ADDR_LOCK();
 	}
 
 	/* Record in stopped_from which timeout occurred. */
@@ -1884,12 +2131,9 @@ sctp_timeout_handler(void *t)
 
 #if defined(__Userspace__)
 	if ((stcb != NULL) &&
-	    ((stcb->sctp_ep->sctp_flags & SCTP_PCB_FLAGS_SOCKET_GONE) == 0) &&
-	    (stcb->sctp_socket != NULL)) {
+	    (stcb->sctp_socket != NULL) &&
+	    sotryref(stcb->sctp_socket)) {
 		upcall_socket = stcb->sctp_socket;
-		SOCK_LOCK(upcall_socket);
-		soref(upcall_socket);
-		SOCK_UNLOCK(upcall_socket);
 	}
 #endif
 	/* call the handler for the appropriate timer type */
@@ -1916,8 +2160,7 @@ sctp_timeout_handler(void *t)
 #endif
 		sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_T3, SCTP_SO_NOT_LOCKED);
 		did_output = true;
-		if ((stcb->asoc.num_send_timers_up == 0) &&
-		    (stcb->asoc.sent_queue_cnt > 0)) {
+		if (stcb->asoc.sent_queue_cnt > 0) {
 			struct sctp_tmit_chunk *chk;
 
 			/*
@@ -1925,6 +2168,8 @@ sctp_timeout_handler(void *t)
 			 * somewhere but no timers running something is
 			 * wrong... so we start a timer on the first chunk
 			 * on the send queue on whatever net it is sent to.
+			 * Don't rely on num_send_timers_up here, since it can drift
+			 * above zero. Starting an already pending timer is a no-op.
 			 */
 			TAILQ_FOREACH(chk, &stcb->asoc.sent_queue, sctp_next) {
 				if (chk->whoTo != NULL) {
@@ -2199,10 +2444,23 @@ sctp_timeout_handler(void *t)
 	}
 out:
 	if (stcb != NULL) {
+		/*
+		 * Release the callback's endpoint reference before dropping the
+		 * TCB lock, so migration cannot transfer a reference already
+		 * released by this callback.
+		 */
+		if (inp != NULL) {
+			if (!SCTP_OS_TIMER_ACTIVE(&tmr->timer)) {
+				tmr->ep = NULL;
+			}
+			SCTP_INP_DECR_REF(inp);
+			inp = NULL;
+		}
 		SCTP_TCB_UNLOCK(stcb);
 	} else if (inp != NULL) {
 		SCTP_INP_WUNLOCK(inp);
 	} else {
+		SCTP_ADDR_WQ_TRACE("lock-release", NULL, 0, 0);
 		SCTP_WQ_ADDR_UNLOCK();
 	}
 
@@ -2228,6 +2486,8 @@ out_decr:
 	if (net != NULL) {
 		sctp_free_remote_addr(net);
 	}
+	if (type == SCTP_TIMER_TYPE_ADDR_WQ)
+		SCTP_TIMER_TRACE_LOG("handler-exit", tmr);
 	SCTPDBG(SCTP_DEBUG_TIMER2, "Timer type %d handler finished.\n", type);
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 	CURVNET_RESTORE();
@@ -2269,6 +2529,9 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 	struct sctp_timer *tmr;
 	uint32_t to_ticks;
 	uint32_t rndval, jitter;
+#if defined(__Userspace__)
+	uint32_t start_ticks;
+#endif
 
 	KASSERT(stcb == NULL || stcb->sctp_ep == inp,
 	        ("sctp_timer_start of type %d: inp = %p, stcb->sctp_ep %p",
@@ -2636,6 +2899,22 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 	}
 	KASSERT(tmr != NULL, ("tmr is NULL for timer type %d", t_type));
 	KASSERT(to_ticks > 0, ("to_ticks == 0 for timer type %d", t_type));
+#if defined(__Userspace__)
+	/*
+	 * Keep the pending check, timer metadata update, and queue insertion
+	 * under the timer queue lock. The unlocked pending check races with
+	 * sctp_handle_tick(), which clears CALLOUT_PENDING under this lock.
+	 */
+	start_ticks = sctp_get_tick_count();
+	SCTP_TIMERQ_LOCK();
+	if (SCTP_OS_TIMER_PENDING(&tmr->timer)) {
+		SCTP_TIMERQ_UNLOCK();
+		SCTPDBG(SCTP_DEBUG_TIMER2,
+		        "Timer type %d already running: inp=%p, stcb=%p, net=%p.\n",
+		         t_type, inp, stcb, net);
+		return;
+	}
+#else
 	if (SCTP_OS_TIMER_PENDING(&tmr->timer)) {
 		/*
 		 * We do NOT allow you to have it already running. If it is,
@@ -2646,6 +2925,7 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 		         t_type, inp, stcb, net);
 		return;
 	}
+#endif
 	/* At this point we can proceed. */
 	if (t_type == SCTP_TIMER_TYPE_SEND) {
 		stcb->asoc.num_send_timers_up++;
@@ -2660,11 +2940,35 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 		tmr->net = (void *)net;
 	}
 	tmr->self = (void *)tmr;
+	SCTP_TIMER_TRACE_LOG("start-before-os", tmr);
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 	tmr->vnet = (void *)curvnet;
 #endif
+#if defined(__Userspace__)
+	tmr->ticks = start_ticks;
+	sctp_os_timer_start_locked(&tmr->timer, to_ticks, sctp_timeout_handler, tmr);
+	SCTP_TIMER_TRACE_LOG("start-scheduled", tmr);
+	SCTPDBG(SCTP_DEBUG_TIMER2,
+	        "Timer type %d started: ticks=%u, inp=%p, stcb=%p, net=%p.\n",
+	         t_type, to_ticks, inp, stcb, net);
+	/*
+	 * The pending check and insertion are atomic under the timer queue
+	 * lock, so this is necessarily a newly scheduled callout.
+	 */
+	if (tmr->ep != NULL) {
+		SCTP_INP_INCR_REF(inp);
+	}
+	if (tmr->tcb != NULL) {
+		atomic_add_int(&stcb->asoc.refcnt, 1);
+	}
+	if (tmr->net != NULL) {
+		atomic_add_int(&net->ref_count, 1);
+	}
+	SCTP_TIMERQ_UNLOCK();
+#else
 	tmr->ticks = sctp_get_tick_count();
 	if (SCTP_OS_TIMER_START(&tmr->timer, to_ticks, sctp_timeout_handler, tmr) == 0) {
+		SCTP_TIMER_TRACE_LOG("start-scheduled", tmr);
 		SCTPDBG(SCTP_DEBUG_TIMER2,
 		        "Timer type %d started: ticks=%u, inp=%p, stcb=%p, net=%p.\n",
 		         t_type, to_ticks, inp, stcb, net);
@@ -2682,6 +2986,7 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 			atomic_add_int(&net->ref_count, 1);
 		}
 	} else {
+		SCTP_TIMER_TRACE_LOG("start-already-pending", tmr);
 		/*
 		 * This should not happen, since we checked for pending
 		 * above.
@@ -2690,6 +2995,7 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 		        "Timer type %d restarted: ticks=%u, inp=%p, stcb=%p, net=%p.\n",
 		         t_type, to_ticks, inp, stcb, net);
 	}
+#endif
 	return;
 }
 
@@ -2725,6 +3031,7 @@ sctp_timer_stop(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
     struct sctp_nets *net, uint32_t from)
 {
 	struct sctp_timer *tmr;
+	int timer_stop_result;
 
 	KASSERT(stcb == NULL || stcb->sctp_ep == inp,
 	        ("sctp_timer_stop of type %d: inp = %p, stcb->sctp_ep %p",
@@ -2957,9 +3264,12 @@ sctp_timer_stop(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 			stcb->asoc.num_send_timers_up = 0;
 		}
 	}
+	SCTP_TIMER_TRACE_LOG("stop-before-os", tmr);
 	tmr->self = NULL;
 	tmr->stopped_from = from;
-	if (SCTP_OS_TIMER_STOP(&tmr->timer) == 1) {
+	timer_stop_result = SCTP_OS_TIMER_STOP(&tmr->timer);
+	SCTP_TIMER_TRACE_LOG(timer_stop_result ? "stop-removed" : "stop-not-pending", tmr);
+	if (timer_stop_result == 1) {
 		KASSERT(tmr->ep == inp,
 		        ("sctp_timer_stop of type %d: inp = %p, tmr->inp = %p",
 		         t_type, inp, tmr->ep));
@@ -3260,6 +3570,7 @@ sctp_notify_assoc_change(uint16_t state, struct sctp_tcb *stcb,
 	        ("sctp_notify_assoc_change: timeouts can only be local"));
 	KASSERT(stcb != NULL, ("stcb == NULL"));
 	SCTP_TCB_LOCK_ASSERT(stcb);
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	inp = stcb->sctp_ep;
 	SCTP_INP_READ_LOCK_ASSERT(inp);
 
@@ -3417,6 +3728,7 @@ sctp_notify_peer_addr_change(struct sctp_tcb *stcb, uint32_t state,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVPADDREVNT)) {
 		/* event not enabled */
 		return;
@@ -3523,12 +3835,15 @@ sctp_notify_send_failed(struct sctp_tcb *stcb, uint8_t sent, uint32_t error,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVSENDFAILEVNT) &&
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	    sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		/* event not enabled */
 		return;
 	}
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		notifhdr_len = sizeof(struct sctp_send_failed_event);
 	} else {
@@ -3539,6 +3854,7 @@ sctp_notify_send_failed(struct sctp_tcb *stcb, uint8_t sent, uint32_t error,
 		/* no space left */
 		return;
 	SCTP_BUF_LEN(m_notify) = notifhdr_len;
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (stcb->asoc.idata_supported) {
 		chkhdr_len = sizeof(struct sctp_idata_chunk);
 	} else {
@@ -3563,6 +3879,7 @@ sctp_notify_send_failed(struct sctp_tcb *stcb, uint8_t sent, uint32_t error,
 			}
 		}
 	}
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		ssfe = mtod(m_notify, struct sctp_send_failed_event *);
 		memset(ssfe, 0, notifhdr_len);
@@ -3654,12 +3971,15 @@ sctp_notify_send_failed2(struct sctp_tcb *stcb, uint32_t error,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVSENDFAILEVNT) &&
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	    sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		/* event not enabled */
 		return;
 	}
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		notifhdr_len = sizeof(struct sctp_send_failed_event);
 	} else {
@@ -3671,6 +3991,7 @@ sctp_notify_send_failed2(struct sctp_tcb *stcb, uint32_t error,
 		return;
 	}
 	SCTP_BUF_LEN(m_notify) = notifhdr_len;
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_on(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVNSENDFAILEVNT)) {
 		ssfe = mtod(m_notify, struct sctp_send_failed_event *);
 		memset(ssfe, 0, notifhdr_len);
@@ -3751,6 +4072,7 @@ sctp_notify_adaptation_layer(struct sctp_tcb *stcb, int so_locked)
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_ADAPTATIONEVNT)) {
 		/* event not enabled */
 		return;
@@ -3805,6 +4127,7 @@ sctp_notify_partial_delivery_indication(struct sctp_tcb *stcb, uint32_t error,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_PDAPIEVNT)) {
 		/* event not enabled */
 		return;
@@ -3914,6 +4237,7 @@ sctp_notify_shutdown_event(struct sctp_tcb *stcb, int so_locked)
 #endif
 	}
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVSHUTDOWNEVNT)) {
 		/* event not enabled */
 		return;
@@ -3962,6 +4286,7 @@ sctp_notify_sender_dry_event(struct sctp_tcb *stcb, int so_locked)
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_DRYEVNT)) {
 		/* event not enabled */
 		return;
@@ -4012,6 +4337,7 @@ sctp_notify_stream_reset_add(struct sctp_tcb *stcb, int flag, int so_locked)
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_STREAM_CHANGEEVNT)) {
 		/* event not enabled */
 		return;
@@ -4072,6 +4398,7 @@ sctp_notify_stream_reset_tsn(struct sctp_tcb *stcb, int flag, int so_locked)
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_ASSOC_RESETEVNT)) {
 		/* event not enabled */
 		return;
@@ -4117,7 +4444,7 @@ sctp_notify_stream_reset_tsn(struct sctp_tcb *stcb, int flag, int so_locked)
 
 static void
 sctp_notify_stream_reset(struct sctp_tcb *stcb,
-                         int number_entries, uint16_t *list, int flag, int so_locked)
+                         int number_entries, const uint8_t *list, int flag, int so_locked)
 {
 	struct mbuf *m_notify;
 	struct sctp_queued_to_read *control;
@@ -4128,6 +4455,7 @@ sctp_notify_stream_reset(struct sctp_tcb *stcb,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_STREAM_RESETEVNT)) {
 		/* event not enabled */
 		return;
@@ -4154,7 +4482,10 @@ sctp_notify_stream_reset(struct sctp_tcb *stcb,
 		int i;
 
 		for (i = 0; i < number_entries; i++) {
-			strreset->strreset_stream_list[i] = ntohs(list[i]);
+			uint16_t stream_id;
+
+			memcpy(&stream_id, list + i * sizeof(stream_id), sizeof(stream_id));
+			strreset->strreset_stream_list[i] = ntohs(stream_id);
 		}
 	}
 	SCTP_BUF_LEN(m_notify) = len;
@@ -4196,6 +4527,7 @@ sctp_notify_remote_error(struct sctp_tcb *stcb, uint16_t error,
 	SCTP_TCB_LOCK_ASSERT(stcb);
 	SCTP_INP_READ_LOCK_ASSERT(stcb->sctp_ep);
 
+	// cppcheck-suppress nullPointerRedundantCheck ; stcb is asserted non-NULL at function entry.
 	if (sctp_stcb_is_feature_off(stcb->sctp_ep, stcb, SCTP_PCB_FLAGS_RECVPEERERR)) {
 		return;
 	}
@@ -4309,19 +4641,14 @@ sctp_ulp_notify(uint32_t notification, struct sctp_tcb *stcb,
 	case SCTP_NOTIFY_ASSOC_DOWN:
 		sctp_notify_assoc_change(SCTP_SHUTDOWN_COMP, stcb, error, NULL, false, false, so_locked);
 #if defined(__Userspace__)
-		if (inp->recv_callback) {
-			if (stcb->sctp_socket) {
-				union sctp_sockstore addr;
-				struct sctp_rcvinfo rcv;
+		if (inp->recv_callback && stcb->sctp_socket) {
+			union sctp_sockstore addr;
+			struct sctp_rcvinfo rcv;
 
-				memset(&addr, 0, sizeof(union sctp_sockstore));
-				memset(&rcv, 0, sizeof(struct sctp_rcvinfo));
-				atomic_add_int(&stcb->asoc.refcnt, 1);
-				SCTP_TCB_UNLOCK(stcb);
-				inp->recv_callback(stcb->sctp_socket, addr, NULL, 0, rcv, 0, inp->ulp_info);
-				SCTP_TCB_LOCK(stcb);
-				atomic_subtract_int(&stcb->asoc.refcnt, 1);
-			}
+			memset(&addr, 0, sizeof(union sctp_sockstore));
+			memset(&rcv, 0, sizeof(struct sctp_rcvinfo));
+			sctp_queue_recv_callback(stcb, stcb->sctp_socket,
+			                         addr, NULL, 0, rcv, 0);
 		}
 #endif
 		break;
@@ -4388,25 +4715,25 @@ sctp_ulp_notify(uint32_t notification, struct sctp_tcb *stcb,
 		}
 		break;
 	case SCTP_NOTIFY_STR_RESET_SEND:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data), SCTP_STREAM_RESET_OUTGOING_SSN, so_locked);
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data), SCTP_STREAM_RESET_OUTGOING_SSN, so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_RECV:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data), SCTP_STREAM_RESET_INCOMING, so_locked);
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data), SCTP_STREAM_RESET_INCOMING, so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_FAILED_OUT:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data),
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data),
 		                         (SCTP_STREAM_RESET_OUTGOING_SSN|SCTP_STREAM_RESET_FAILED), so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_DENIED_OUT:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data),
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data),
 		                         (SCTP_STREAM_RESET_OUTGOING_SSN|SCTP_STREAM_RESET_DENIED), so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_FAILED_IN:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data),
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data),
 		                         (SCTP_STREAM_RESET_INCOMING|SCTP_STREAM_RESET_FAILED), so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_DENIED_IN:
-		sctp_notify_stream_reset(stcb, error, ((uint16_t *) data),
+		sctp_notify_stream_reset(stcb, error, ((const uint8_t *) data),
 		                         (SCTP_STREAM_RESET_INCOMING|SCTP_STREAM_RESET_DENIED), so_locked);
 		break;
 	case SCTP_NOTIFY_STR_RESET_ADD:
@@ -5080,17 +5407,15 @@ sctp_print_address(struct sockaddr *sa)
 
 		sin6 = (struct sockaddr_in6 *)sa;
 #if defined(__Userspace__)
+		uint16_t addr_words[8];
+
+		memcpy(addr_words, &sin6->sin6_addr, sizeof(addr_words));
 		SCTP_PRINTF("IPv6 address: %x:%x:%x:%x:%x:%x:%x:%x:port:%d scope:%u\n",
-			    ntohs(sin6->sin6_addr.s6_addr16[0]),
-			    ntohs(sin6->sin6_addr.s6_addr16[1]),
-			    ntohs(sin6->sin6_addr.s6_addr16[2]),
-			    ntohs(sin6->sin6_addr.s6_addr16[3]),
-			    ntohs(sin6->sin6_addr.s6_addr16[4]),
-			    ntohs(sin6->sin6_addr.s6_addr16[5]),
-			    ntohs(sin6->sin6_addr.s6_addr16[6]),
-			    ntohs(sin6->sin6_addr.s6_addr16[7]),
-			    ntohs(sin6->sin6_port),
-			    sin6->sin6_scope_id);
+			    ntohs(addr_words[0]), ntohs(addr_words[1]),
+			    ntohs(addr_words[2]), ntohs(addr_words[3]),
+			    ntohs(addr_words[4]), ntohs(addr_words[5]),
+			    ntohs(addr_words[6]), ntohs(addr_words[7]),
+			    ntohs(sin6->sin6_port), sin6->sin6_scope_id);
 #else
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 		SCTP_PRINTF("IPv6 address: %s:port:%d scope:%u\n",
@@ -5281,7 +5606,6 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 	    (stcb->sctp_socket == NULL)) {
 		return;
 	}
-
 	length = control->length;
 	if (stcb != NULL && stcb->sctp_socket != NULL) {
 		pd_point = min(SCTP_SB_LIMIT_RCV(stcb->sctp_socket) >> SCTP_PARTIAL_DELIVERY_SHIFT,
@@ -5304,9 +5628,6 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 			SCTP_INP_READ_LOCK(inp);
 		}
 		so = stcb->sctp_socket;
-		for (m = control->data; m; m = SCTP_BUF_NEXT(m)) {
-			sctp_sbfree(control, control->stcb, &so->so_rcv, m);
-		}
 		m_copydata(control->data, 0, length, buffer);
 		memset(&rcv, 0, sizeof(struct sctp_rcvinfo));
 		rcv.rcv_sid = control->sinfo_stream;
@@ -5343,6 +5664,23 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 		if (control->spec_flags & M_NOTIFICATION) {
 			flags |= MSG_NOTIFICATION;
 		}
+		if (!sctp_queue_recv_callback(stcb, so, addr, buffer, length, rcv, flags)) {
+			if (inp_read_lock_held == 0) {
+				SCTP_INP_READ_UNLOCK(inp);
+			}
+			return;
+		}
+		/*
+		 * Reassembly can invoke the callback before the control is placed
+		 * on the socket read queue. In that case sctp_sballoc() has not
+		 * charged these mbufs to either receive buffer, so do not release
+		 * accounting that was never acquired.
+		 */
+		if (control->on_read_q) {
+			for (m = control->data; m; m = SCTP_BUF_NEXT(m)) {
+				sctp_sbfree(control, control->stcb, &so->so_rcv, m);
+			}
+		}
 		sctp_m_freem(control->data);
 		control->data = NULL;
 		control->tail_mbuf = NULL;
@@ -5354,14 +5692,9 @@ sctp_invoke_recv_callback(struct sctp_inpcb *inp,
 			control->whoFrom = NULL;
 			sctp_free_a_readq(stcb, control);
 		}
-		atomic_add_int(&stcb->asoc.refcnt, 1);
-		SCTP_TCB_UNLOCK(stcb);
 		if (inp_read_lock_held == 0) {
 			SCTP_INP_READ_UNLOCK(inp);
 		}
-		inp->recv_callback(so, addr, buffer, length, rcv, flags, inp->ulp_info);
-		SCTP_TCB_LOCK(stcb);
-		atomic_subtract_int(&stcb->asoc.refcnt, 1);
 	}
 }
 #endif
@@ -5607,6 +5940,12 @@ sctp_release_pr_sctp_chunk(struct sctp_tcb *stcb, struct sctp_tmit_chunk *tp1,
 				sctp_flight_size_decrease(tp1);
 				sctp_total_flight_decrease(stcb, tp1);
 			}
+			/*
+			 * Mark it abandoned before notifying: the notification
+			 * steals tp1->data and the receive callback drops the
+			 * TCB lock, so another thread must not retransmit it.
+			 */
+			tp1->sent = SCTP_FORWARD_TSN_SKIP;
 			sctp_free_bufspace(stcb, &stcb->asoc, tp1, 1);
 			stcb->asoc.peers_rwnd += tp1->send_size;
 			stcb->asoc.peers_rwnd += SCTP_BASE_SYSCTL(sctp_peer_chunk_oh);
@@ -5880,16 +6219,19 @@ sctp_get_ifa_hash_val(struct sockaddr *addr)
 		uint32_t hash_of_addr;
 
 		sin6 = (struct sockaddr_in6 *)addr;
-#if !defined(_WIN32) && !(defined(__FreeBSD__) && defined(__Userspace__)) && !defined(__APPLE__)
+#if !defined(_WIN32) && !(defined(__FreeBSD__) && defined(__Userspace__)) && !defined(__APPLE__) && !defined(__sun)
 		hash_of_addr = (sin6->sin6_addr.s6_addr32[0] +
 				sin6->sin6_addr.s6_addr32[1] +
 				sin6->sin6_addr.s6_addr32[2] +
 				sin6->sin6_addr.s6_addr32[3]);
 #else
-		hash_of_addr = (((uint32_t *)&sin6->sin6_addr)[0] +
-				((uint32_t *)&sin6->sin6_addr)[1] +
-				((uint32_t *)&sin6->sin6_addr)[2] +
-				((uint32_t *)&sin6->sin6_addr)[3]);
+		{
+			uint32_t addr_words[4];
+
+			memcpy(addr_words, &sin6->sin6_addr, sizeof(addr_words));
+			hash_of_addr = addr_words[0] + addr_words[1] +
+			              addr_words[2] + addr_words[3];
+		}
 #endif
 		hash_of_addr = (hash_of_addr ^ (hash_of_addr >> 16));
 		return (hash_of_addr);
@@ -6014,9 +6356,20 @@ sctp_user_rcvd(struct sctp_tcb *stcb, uint32_t *freed_so_far, int hold_rlock,
 		goto out;
 	}
 	atomic_add_int(&stcb->freed_by_sorcv_sincelast, *freed_so_far);
-	/* Have you have freed enough to look */
 	*freed_so_far = 0;
-	/* Yep, its worth a look and the lock overhead */
+	if (hold_rlock) {
+		SCTP_INP_READ_UNLOCK(stcb->sctp_ep);
+		r_unlocked = 1;
+	}
+	if (stcb->asoc.state & SCTP_STATE_ABOUT_TO_BE_FREED) {
+		goto out;
+	}
+	SCTP_TCB_LOCK(stcb);
+	if (stcb->asoc.state & SCTP_STATE_ABOUT_TO_BE_FREED) {
+		/* No reports here */
+		SCTP_TCB_UNLOCK(stcb);
+		goto out;
+	}
 
 	/* Figure out what the rwnd would be */
 	rwnd = sctp_calc_rwnd(stcb, &stcb->asoc);
@@ -6026,24 +6379,6 @@ sctp_user_rcvd(struct sctp_tcb *stcb, uint32_t *freed_so_far, int hold_rlock,
 		dif = 0;
 	}
 	if (dif >= rwnd_req) {
-		if (hold_rlock) {
-			SCTP_INP_READ_UNLOCK(stcb->sctp_ep);
-			r_unlocked = 1;
-		}
-		if (stcb->asoc.state & SCTP_STATE_ABOUT_TO_BE_FREED) {
-			/*
-			 * One last check before we allow the guy possibly
-			 * to get in. There is a race, where the guy has not
-			 * reached the gate. In that case
-			 */
-			goto out;
-		}
-		SCTP_TCB_LOCK(stcb);
-		if (stcb->asoc.state & SCTP_STATE_ABOUT_TO_BE_FREED) {
-			/* No reports here */
-			SCTP_TCB_UNLOCK(stcb);
-			goto out;
-		}
 		SCTP_STAT_INCR(sctps_wu_sacks_sent);
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 		NET_EPOCH_ENTER(et);
@@ -6058,11 +6393,11 @@ sctp_user_rcvd(struct sctp_tcb *stcb, uint32_t *freed_so_far, int hold_rlock,
 #endif
 		sctp_timer_stop(SCTP_TIMER_TYPE_RECV, stcb->sctp_ep, stcb, NULL,
 		                SCTP_FROM_SCTPUTIL + SCTP_LOC_6);
-		SCTP_TCB_UNLOCK(stcb);
 	} else {
 		/* Update how much we have pending */
 		stcb->freed_by_sorcv_sincelast = dif;
 	}
+	SCTP_TCB_UNLOCK(stcb);
  out:
 	if (so && r_unlocked && hold_rlock) {
 		SCTP_INP_READ_LOCK(stcb->sctp_ep);
@@ -6076,7 +6411,11 @@ sctp_user_rcvd(struct sctp_tcb *stcb, uint32_t *freed_so_far, int hold_rlock,
 
 int
 sctp_sorecvmsg(struct socket *so,
+#if defined(__Userspace__)
+    sctp_uio_t *uio,
+#else
     struct uio *uio,
+#endif
     struct mbuf **mp,
     struct sockaddr *from,
     int fromlen,
@@ -6130,12 +6469,12 @@ sctp_sorecvmsg(struct socket *so,
 	}
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-	slen = uio->uio_resid;
+	slen = SCTP_UIO_RESID(uio);
 #else
 	slen = uio_resid(uio);
 #endif
 #else
-	slen = uio->uio_resid;
+	slen = SCTP_UIO_RESID(uio);
 #endif
 
 	/* Pull in and set up our int flags */
@@ -6170,14 +6509,14 @@ sctp_sorecvmsg(struct socket *so,
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
 		sctp_misc_ints(SCTP_SORECV_ENTER,
-		               rwnd_req, in_eeor_mode, SCTP_SBAVAIL(&so->so_rcv), uio->uio_resid);
+		               rwnd_req, in_eeor_mode, SCTP_SBAVAIL(&so->so_rcv), SCTP_UIO_RESID(uio));
 #else
 		sctp_misc_ints(SCTP_SORECV_ENTER,
 		               rwnd_req, in_eeor_mode, SCTP_SBAVAIL(&so->so_rcv), uio_resid(uio));
 #endif
 #else
 		sctp_misc_ints(SCTP_SORECV_ENTER,
-		               rwnd_req, in_eeor_mode, SCTP_SBAVAIL(&so->so_rcv), (uint32_t)uio->uio_resid);
+		               rwnd_req, in_eeor_mode, SCTP_SBAVAIL(&so->so_rcv), (uint32_t)SCTP_UIO_RESID(uio));
 #endif
 	}
 #if defined(__Userspace__)
@@ -6188,14 +6527,14 @@ sctp_sorecvmsg(struct socket *so,
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
 		sctp_misc_ints(SCTP_SORECV_ENTERPL,
-		               rwnd_req, block_allowed, SCTP_SBAVAIL(&so->so_rcv), uio->uio_resid);
+		               rwnd_req, block_allowed, SCTP_SBAVAIL(&so->so_rcv), SCTP_UIO_RESID(uio));
 #else
 		sctp_misc_ints(SCTP_SORECV_ENTERPL,
 		               rwnd_req, block_allowed, SCTP_SBAVAIL(&so->so_rcv), uio_resid(uio));
 #endif
 #else
 		sctp_misc_ints(SCTP_SORECV_ENTERPL,
-		               rwnd_req, block_allowed, SCTP_SBAVAIL(&so->so_rcv), (uint32_t)uio->uio_resid);
+		               rwnd_req, block_allowed, SCTP_SBAVAIL(&so->so_rcv), (uint32_t)SCTP_UIO_RESID(uio));
 #endif
 	}
 
@@ -6309,15 +6648,20 @@ sctp_sorecvmsg(struct socket *so,
 	error = sblock(&so->so_rcv, SBLOCKWAIT(in_flags));
 #endif
 	/* we possibly have data we can read */
+	if (hold_rlock == 0) {
+		SCTP_INP_READ_LOCK(inp);
+		hold_rlock = 1;
+	}
 	/*sa_ignore FREED_MEMORY*/
 	control = TAILQ_FIRST(&inp->read_queue);
+	m = NULL;
 	if (control == NULL) {
 		/* This could be happening since
 		 * the appender did the increment but as not
 		 * yet did the tailq insert onto the read_queue
 		 */
 		if (hold_rlock == 0) {
-			SCTP_INP_READ_LOCK(inp);
+		SCTP_INP_READ_LOCK(inp);
 		}
 		control = TAILQ_FIRST(&inp->read_queue);
 		if ((control == NULL) && (SCTP_SBAVAIL(&so->so_rcv) > 0)) {
@@ -6339,7 +6683,7 @@ sctp_sorecvmsg(struct socket *so,
 		 */
 		if (hold_rlock == 0) {
 			hold_rlock = 1;
-			SCTP_INP_READ_LOCK(inp);
+		SCTP_INP_READ_LOCK(inp);
 		}
 		control->held_length = 0;
 		if (control->data) {
@@ -6365,16 +6709,41 @@ sctp_sorecvmsg(struct socket *so,
 		}
 		if (hold_rlock) {
 			hold_rlock = 0;
-			SCTP_INP_READ_UNLOCK(inp);
+		SCTP_INP_READ_UNLOCK(inp);
 		}
 		goto restart;
 	}
 	if ((control->length == 0) &&
 	    (control->end_added == 1)) {
-		/* Do we also need to check for (control->pdapi_aborted == 1)? */
+		/*
+		 * With fragment interleave disabled, a blocking reader may have
+		 * copied part of this record before the FORWARD-TSN aborts it.
+		 * Return that record before consuming the queued PD-ABORTED event.
+		 */
+		if (control->pdapi_aborted && (copied_so_far > 0) &&
+		    !sctp_is_feature_on(inp, SCTP_PCB_FLAGS_FRAG_INTERLEAVE) &&
+		    ((in_flags & MSG_PEEK) == 0)) {
+			if ((control->do_not_ref_stcb == 0) &&
+			    (control->stcb != NULL) &&
+			    ((control->spec_flags & M_NOTIFICATION) == 0)) {
+				control->stcb->asoc.strmin[control->sinfo_stream].delivery_started = 0;
+			}
+			out_flags |= (MSG_EOR | MSG_TRUNC);
+			goto done_with_control;
+		}
+		/*
+		 * A PD-ABORTED read-queue entry can be removed here before the
+		 * blocked-reader path below runs. Clear delivery_started so the
+		 * next message on this stream can be delivered.
+		 */
+		if (control->pdapi_aborted &&
+		    (control->do_not_ref_stcb == 0) &&
+		    ((control->spec_flags & M_NOTIFICATION) == 0)) {
+			control->stcb->asoc.strmin[control->sinfo_stream].delivery_started = 0;
+		}
 		if (hold_rlock == 0) {
 			hold_rlock = 1;
-			SCTP_INP_READ_LOCK(inp);
+		SCTP_INP_READ_LOCK(inp);
 		}
 		TAILQ_REMOVE(&inp->read_queue, control, next);
 		if (control->data) {
@@ -6400,7 +6769,7 @@ sctp_sorecvmsg(struct socket *so,
 		sctp_free_a_readq(stcb, control);
 		if (hold_rlock) {
 			hold_rlock = 0;
-			SCTP_INP_READ_UNLOCK(inp);
+		SCTP_INP_READ_UNLOCK(inp);
 		}
 		goto restart;
 	}
@@ -6452,11 +6821,21 @@ sctp_sorecvmsg(struct socket *so,
 		 */
 		held_length = SCTP_SBAVAIL(&so->so_rcv);
 		control->held_length = SCTP_SBAVAIL(&so->so_rcv);
+		/*
+		 * restart may wait in sbwait() for more data. Never sleep while
+		 * holding the read-queue lock: the input thread needs it to append
+		 * the remaining fragments that wake this receiver.
+		 */
+		if (hold_rlock) {
+			SCTP_INP_READ_UNLOCK(inp);
+			hold_rlock = 0;
+		}
 		goto restart;
 	}
 	/* Clear the held length since there is something to read */
 	control->held_length = 0;
  found_one:
+	m = NULL;
 	/*
 	 * If we reach here, control has a some data for us to read off.
 	 * Note that stcb COULD be NULL.
@@ -6465,7 +6844,7 @@ sctp_sorecvmsg(struct socket *so,
 		hold_rlock = 1;
 		SCTP_INP_READ_LOCK(inp);
 	}
-	control->some_taken++;
+	control->some_taken = 1;
 	stcb = control->stcb;
 	if (stcb) {
 		if ((control->do_not_ref_stcb == 0) &&
@@ -6590,7 +6969,7 @@ sctp_sorecvmsg(struct socket *so,
 	}
 #endif
 	if ((fromlen > 0) && (from != NULL)) {
-		union sctp_sockstore store;
+		union sctp_sockstore store = {0};
 		size_t len;
 
 		switch (control->whoFrom->ro._l_addr.sa.sa_family) {
@@ -6644,6 +7023,7 @@ sctp_sorecvmsg(struct socket *so,
 #endif
 #endif
 	}
+#if !defined(__Userspace__)
 	if (hold_rlock) {
 		SCTP_INP_READ_UNLOCK(inp);
 		hold_rlock = 0;
@@ -6652,6 +7032,7 @@ sctp_sorecvmsg(struct socket *so,
 		SOCKBUF_UNLOCK(&so->so_rcv);
 		hold_sblock = 0;
 	}
+#endif
 	/* now copy out what data we can */
 	if (mp == NULL) {
 		/* copy out each mbuf in the chain up to length */
@@ -6661,22 +7042,24 @@ sctp_sorecvmsg(struct socket *so,
 			/* Move out all we can */
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-			cp_len = uio->uio_resid;
+			cp_len = SCTP_UIO_RESID(uio);
 #else
 			cp_len = uio_resid(uio);
 #endif
 #else
-			cp_len = uio->uio_resid;
+			cp_len = SCTP_UIO_RESID(uio);
 #endif
 			my_len = SCTP_BUF_LEN(m);
 			if (cp_len > my_len) {
 				/* not enough in this buf */
 				cp_len = my_len;
 			}
+#if !defined(__Userspace__)
 			if (hold_rlock) {
-				SCTP_INP_READ_UNLOCK(inp);
+		SCTP_INP_READ_UNLOCK(inp);
 				hold_rlock = 0;
 			}
+#endif
 #if defined(__APPLE__) && !defined(__Userspace__)
 			SCTP_SOCKET_UNLOCK(so, 0);
 #endif
@@ -6698,8 +7081,10 @@ sctp_sorecvmsg(struct socket *so,
 				/* error we are out of here */
 				goto release;
 			}
-			SCTP_INP_READ_LOCK(inp);
+#if !defined(__Userspace__)
+		SCTP_INP_READ_LOCK(inp);
 			hold_rlock = 1;
+#endif
 			if (cp_len == SCTP_BUF_LEN(m)) {
 				if ((SCTP_BUF_NEXT(m)== NULL) &&
 				    (control->end_added)) {
@@ -6787,19 +7172,38 @@ sctp_sorecvmsg(struct socket *so,
 			}
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-			if ((out_flags & MSG_EOR) || (uio->uio_resid == 0)) {
+			if ((out_flags & MSG_EOR) || (SCTP_UIO_RESID(uio) == 0)) {
 #else
 			if ((out_flags & MSG_EOR) || (uio_resid(uio) == 0)) {
 #endif
 #else
-			if ((out_flags & MSG_EOR) || (uio->uio_resid == 0)) {
+			if ((out_flags & MSG_EOR) || (SCTP_UIO_RESID(uio) == 0)) {
 #endif
 				break;
 			}
 			if (((stcb) && (in_flags & MSG_PEEK) == 0) &&
 			    (control->do_not_ref_stcb == 0) &&
 			    (freed_so_far >= rwnd_req)) {
-				sctp_user_rcvd(stcb, &freed_so_far, hold_rlock, rwnd_req);
+				struct sctp_tcb *rcvd_stcb;
+
+				/*
+				 * sctp_user_rcvd() may drop the read-queue lock while
+				 * sending a window update. Do not retain control across
+				 * that unlock; restart and fetch the queue entry again.
+				 */
+				rcvd_stcb = stcb;
+				if (hold_rlock) {
+		SCTP_INP_READ_UNLOCK(inp);
+					hold_rlock = 0;
+				}
+				sctp_user_rcvd(rcvd_stcb, &freed_so_far, 0, rwnd_req);
+				if (freecnt_applied) {
+					atomic_subtract_int(&rcvd_stcb->asoc.refcnt, 1);
+					freecnt_applied = 0;
+				}
+				stcb = NULL;
+				freed_so_far = 0;
+				goto restart;
 			}
 		} /* end while(m) */
 		/*
@@ -6821,10 +7225,10 @@ sctp_sorecvmsg(struct socket *so,
 				}
 			done_with_control:
 				if (hold_rlock == 0) {
-					SCTP_INP_READ_LOCK(inp);
+		SCTP_INP_READ_LOCK(inp);
 					hold_rlock = 1;
 				}
-				TAILQ_REMOVE(&inp->read_queue, control, next);
+			TAILQ_REMOVE(&inp->read_queue, control, next);
 				/* Add back any hidden data */
 				if (control->held_length) {
 					held_length = 0;
@@ -6844,7 +7248,7 @@ sctp_sorecvmsg(struct socket *so,
 					      control, so, control->on_strm_q);
 				}
 #endif
-				sctp_free_a_readq(stcb, control);
+			sctp_free_a_readq(stcb, control);
 				control = NULL;
 				if ((freed_so_far >= rwnd_req) &&
 				    (no_rcv_needed == 0))
@@ -6873,12 +7277,12 @@ sctp_sorecvmsg(struct socket *so,
 		}
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-		if ((uio->uio_resid == 0) ||
+		if ((SCTP_UIO_RESID(uio) == 0) ||
 #else
 		if ((uio_resid(uio) == 0) ||
 #endif
 #else
-		if ((uio->uio_resid == 0) ||
+		if ((SCTP_UIO_RESID(uio) == 0) ||
 #endif
 		    ((in_eeor_mode) &&
 		     (copied_so_far >= max(so->so_rcv.sb_lowat, 1)))) {
@@ -6907,7 +7311,21 @@ sctp_sorecvmsg(struct socket *so,
 		    ((freed_so_far >= rwnd_req) &&
 		     (control->do_not_ref_stcb == 0) &&
 		     (no_rcv_needed == 0))) {
-			sctp_user_rcvd(stcb, &freed_so_far, hold_rlock, rwnd_req);
+			struct sctp_tcb *rcvd_stcb;
+
+			rcvd_stcb = stcb;
+			if (hold_rlock) {
+		SCTP_INP_READ_UNLOCK(inp);
+				hold_rlock = 0;
+			}
+			sctp_user_rcvd(rcvd_stcb, &freed_so_far, 0, rwnd_req);
+			if (freecnt_applied) {
+				atomic_subtract_int(&rcvd_stcb->asoc.refcnt, 1);
+				freecnt_applied = 0;
+			}
+			stcb = NULL;
+			freed_so_far = 0;
+			goto restart;
 		}
 	wait_some_more:
 #if (defined(__FreeBSD__) || defined(_WIN32)) && !defined(__Userspace__)
@@ -6923,6 +7341,30 @@ sctp_sorecvmsg(struct socket *so,
 		if (inp->sctp_flags & SCTP_PCB_FLAGS_SOCKET_GONE)
 			goto release;
 
+#if defined(__Userspace__)
+		/*
+		 * A receive upcall may have removed control while the read lock
+		 * was dropped. Restart before dereferencing it without the lock.
+		 */
+		if (hold_rlock == 0) {
+			if (freecnt_applied) {
+				atomic_add_int(&stcb->freed_by_sorcv_sincelast, freed_so_far);
+				atomic_subtract_int(&stcb->asoc.refcnt, 1);
+				freecnt_applied = 0;
+			}
+			stcb = NULL;
+			freed_so_far = 0;
+			control = NULL;
+			no_rcv_needed = 0;
+			held_length = 0;
+			goto restart;
+		}
+#endif
+		if ((copied_so_far) && (control->length == 0) &&
+		    (sctp_is_feature_on(inp, SCTP_PCB_FLAGS_FRAG_INTERLEAVE))) {
+			goto release;
+		}
+
 		if (hold_rlock == 1) {
 			SCTP_INP_READ_UNLOCK(inp);
 			hold_rlock = 0;
@@ -6931,28 +7373,60 @@ sctp_sorecvmsg(struct socket *so,
 			SOCKBUF_LOCK(&so->so_rcv);
 			hold_sblock = 1;
 		}
-		if ((copied_so_far) && (control->length == 0) &&
-		    (sctp_is_feature_on(inp, SCTP_PCB_FLAGS_FRAG_INTERLEAVE))) {
-			goto release;
-		}
 #if defined(__APPLE__) && !defined(__Userspace__)
 		sbunlock(&so->so_rcv, 1);
 #endif
-		if (SCTP_SBAVAIL(&so->so_rcv) <= control->held_length) {
+		if (SCTP_SBAVAIL(&so->so_rcv) <= held_length) {
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 			error = sbwait(so, SO_RCV);
 #else
 			error = sbwait(&so->so_rcv);
 #endif
 			if (error) {
+				if (freecnt_applied) {
+					atomic_add_int(&stcb->freed_by_sorcv_sincelast, freed_so_far);
+					atomic_subtract_int(&stcb->asoc.refcnt, 1);
+					freecnt_applied = 0;
+				}
+				stcb = NULL;
+				freed_so_far = 0;
+				control = NULL;
+				no_rcv_needed = 0;
 #if defined(__APPLE__) && !defined(__Userspace__)
 				goto release_unlocked;
 #else
 				goto release;
 #endif
 			}
+		}
+#if defined(__Userspace__)
+		/*
+		 * The read queue may have changed while sbwait released the
+		 * socket-buffer lock, or while this reader reacquired it.
+		 * Re-select the queue entry under the read lock on every wakeup.
+		 */
+		if (freecnt_applied) {
+			atomic_add_int(&stcb->freed_by_sorcv_sincelast, freed_so_far);
+			atomic_subtract_int(&stcb->asoc.refcnt, 1);
+			freecnt_applied = 0;
+		}
+		stcb = NULL;
+		freed_so_far = 0;
+		control = NULL;
+		if (SCTP_SBAVAIL(&so->so_rcv) > held_length) {
+			held_length = 0;
+		}
+		no_rcv_needed = 0;
+		if (hold_sblock) {
+			SOCKBUF_UNLOCK(&so->so_rcv);
+			hold_sblock = 0;
+		}
+		goto restart;
+#else
+		if (SCTP_SBAVAIL(&so->so_rcv) <= held_length) {
 			control->held_length = 0;
 		}
+#endif
 #if defined(__APPLE__) && !defined(__Userspace__)
 		error = sblock(&so->so_rcv, SBLOCKWAIT(in_flags));
 #endif
@@ -6985,7 +7459,7 @@ sctp_sorecvmsg(struct socket *so,
 			/* we must re-sync since data
 			 * is probably being added
 			 */
-			SCTP_INP_READ_LOCK(inp);
+		SCTP_INP_READ_LOCK(inp);
 			if ((control->length > 0) && (control->data == NULL)) {
 				/* big trouble.. we have the lock and its corrupt? */
 #ifdef INVARIANTS
@@ -6994,10 +7468,10 @@ sctp_sorecvmsg(struct socket *so,
 				out_flags |= MSG_EOR;
 				out_flags |= MSG_TRUNC;
 				control->length = 0;
-				SCTP_INP_READ_UNLOCK(inp);
+		SCTP_INP_READ_UNLOCK(inp);
 				goto done_with_control;
 			}
-			SCTP_INP_READ_UNLOCK(inp);
+		SCTP_INP_READ_UNLOCK(inp);
 			/* We will fall around to get more data */
 		}
 		goto get_more_data;
@@ -7011,7 +7485,7 @@ sctp_sorecvmsg(struct socket *so,
 		    (TAILQ_NEXT(control, next) == NULL)) {
 			/* Need to get rlock */
 			if (hold_rlock == 0) {
-				SCTP_INP_READ_LOCK(inp);
+		SCTP_INP_READ_LOCK(inp);
 				hold_rlock = 1;
 			}
 		}
@@ -7027,12 +7501,12 @@ sctp_sorecvmsg(struct socket *so,
 		}
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-		uio->uio_resid = control->length;
+		SCTP_UIO_RESID(uio) = control->length;
 #else
 		uio_setresid(uio, control->length);
 #endif
 #else
-		uio->uio_resid = control->length;
+		SCTP_UIO_RESID(uio) = control->length;
 #endif
 		*mp = control->data;
 		m = control->data;
@@ -7143,12 +7617,12 @@ sctp_sorecvmsg(struct socket *so,
 			               freed_so_far,
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-			               ((uio) ? (slen - uio->uio_resid) : slen),
+			               ((uio) ? (slen - SCTP_UIO_RESID(uio)) : slen),
 #else
 			               ((uio) ? (slen - uio_resid(uio)) : slen),
 #endif
 #else
-			               (uint32_t)((uio) ? (slen - uio->uio_resid) : slen),
+			               (uint32_t)((uio) ? (slen - SCTP_UIO_RESID(uio)) : slen),
 #endif
 			               stcb->asoc.my_rwnd,
 			               SCTP_SBAVAIL(&so->so_rcv));
@@ -7157,18 +7631,21 @@ sctp_sorecvmsg(struct socket *so,
 			               freed_so_far,
 #if defined(__APPLE__) && !defined(__Userspace__)
 #if defined(APPLE_LEOPARD)
-			               ((uio) ? (slen - uio->uio_resid) : slen),
+			               ((uio) ? (slen - SCTP_UIO_RESID(uio)) : slen),
 #else
 			               ((uio) ? (slen - uio_resid(uio)) : slen),
 #endif
 #else
-			               (uint32_t)((uio) ? (slen - uio->uio_resid) : slen),
+			               (uint32_t)((uio) ? (slen - SCTP_UIO_RESID(uio)) : slen),
 #endif
 			               0,
 			               SCTP_SBAVAIL(&so->so_rcv));
 		}
 	}
  stage_left:
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 	if (wakeup_read_socket) {
 		sctp_sorwakeup(inp, so);
 	}
@@ -7570,7 +8047,7 @@ sctp_connectx_helper_find(struct sctp_inpcb *inp, struct sockaddr *addr,
 {
 	struct sockaddr *sa;
 	struct sctp_tcb *stcb;
-	unsigned int incr, at, i;
+	unsigned int incr = 0, at = 0, i;
 
 	at = 0;
 	sa = addr;
@@ -7658,7 +8135,7 @@ sctp_bindx_add_address(struct socket *so, struct sctp_inpcb *inp,
 #ifdef SCTP_MVRF
 	int i;
 #endif
-	uint16_t port;
+	uint16_t port = 0;
 
 	/* see if we're bound all already! */
 	if (inp->sctp_flags & SCTP_PCB_FLAGS_BOUNDALL) {

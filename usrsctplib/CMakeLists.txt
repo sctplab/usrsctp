@@ -34,7 +34,7 @@
 # INCLUDE MODULES AND SETTINGS
 #################################################
 
-set(VERSION "0.9.5.0")
+set(VERSION "0.9.6.0")
 
 # Shared library API and ABI versions
 # Notice: shared library version must be in X.Y.Z format only
@@ -82,6 +82,8 @@ endif ()
 if (CMAKE_SYSTEM_NAME MATCHES "Linux")
 	add_definitions(-D_GNU_SOURCE)
 endif ()
+
+
 
 if (CMAKE_SYSTEM_NAME MATCHES "Darwin" OR CMAKE_SYSTEM_NAME MATCHES "iOS")
 	add_definitions(-D__APPLE_USE_RFC_2292)
@@ -191,6 +193,14 @@ if(SCTP_USE_MBEDTLS_SHA1)
 endif()
 
 target_link_libraries(usrsctp ${CMAKE_THREAD_LIBS_INIT})
+
+if(CMAKE_SYSTEM_NAME STREQUAL "QNX" OR CMAKE_SYSTEM_NAME MATCHES "SunOS|OpenIndiana")
+    target_link_libraries(usrsctp PUBLIC socket)
+endif()
+
+if(CMAKE_SYSTEM_NAME MATCHES "SunOS|OpenIndiana")
+    target_link_libraries(usrsctp PUBLIC nsl)
+endif()
 
 if (WIN32)
 	message(STATUS "link library: ws2_32")

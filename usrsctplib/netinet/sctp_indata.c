@@ -50,6 +50,7 @@
 #include <netinet/sctp_bsd_addr.h>
 #include <netinet/sctp_input.h>
 #include <netinet/sctp_crc32.h>
+
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 #include <netinet/sctp_lock_bsd.h>
 #endif
@@ -83,6 +84,8 @@ uint32_t
 sctp_calc_rwnd(struct sctp_tcb *stcb, struct sctp_association *asoc)
 {
 	uint32_t calc = 0;
+
+	SCTP_TCB_LOCK_ASSERT(stcb);
 
 	/*
 	 * This is really set wrong with respect to a 1-2-m socket. Since
@@ -802,6 +805,7 @@ sctp_handle_old_unordered_data(struct sctp_tcb *stcb,
 	uint32_t fsn;
 	struct sctp_queued_to_read *nc;
 	int cnt_added;
+	bool read_locked;
 
 	if (control->first_frag_seen == 0) {
 		/* Nothing we can do, we have not seen the first piece yet */
@@ -821,7 +825,18 @@ restart:
 			}
 			memset(nc, 0, sizeof(struct sctp_queued_to_read));
 			TAILQ_REMOVE(&control->reasm, chk, sctp_next);
-			sctp_add_chk_to_control(control, strm, stcb, asoc, chk, inp_read_lock_held);
+			/*
+			 * Once the control on the read queue is complete,
+			 * the reader may free it, so keep the read queue
+			 * locked while using it.
+			 */
+			read_locked = false;
+			if ((inp_read_lock_held == SCTP_READ_LOCK_NOT_HELD) && control->on_read_q) {
+				SCTP_INP_READ_LOCK(stcb->sctp_ep);
+				read_locked = true;
+			}
+			sctp_add_chk_to_control(control, strm, stcb, asoc, chk,
+			                        read_locked ? SCTP_READ_LOCK_HELD : inp_read_lock_held);
 			fsn++;
 			cnt_added++;
 			chk = NULL;
@@ -884,10 +899,13 @@ restart:
 					sctp_add_to_readq(stcb->sctp_ep, stcb, control,
 							  &stcb->sctp_socket->so_rcv, control->end_added,
 							  inp_read_lock_held, SCTP_SO_NOT_LOCKED);
-#if defined(__Userspace__)
 				} else {
-					sctp_invoke_recv_callback(stcb->sctp_ep, stcb, control, inp_read_lock_held);
+#if defined(__Userspace__)
+					sctp_invoke_recv_callback(stcb->sctp_ep, stcb, control, SCTP_READ_LOCK_HELD);
 #endif
+					if (read_locked) {
+						SCTP_INP_READ_UNLOCK(stcb->sctp_ep);
+					}
 				}
 				sctp_wakeup_the_read_socket(stcb->sctp_ep, stcb, SCTP_SO_NOT_LOCKED);
 				if ((nc->first_frag_seen) && !TAILQ_EMPTY(&nc->reasm)) {
@@ -901,6 +919,9 @@ restart:
 				}
 				return (1);
 			} else {
+				if (read_locked) {
+					SCTP_INP_READ_UNLOCK(stcb->sctp_ep);
+				}
 				sctp_free_a_readq(stcb, nc);
 			}
 		} else {
@@ -910,7 +931,13 @@ restart:
 	}
 	if (cnt_added && strm->pd_api_started) {
 #if defined(__Userspace__)
-		sctp_invoke_recv_callback(stcb->sctp_ep, stcb, control, inp_read_lock_held);
+		if (inp_read_lock_held == SCTP_READ_LOCK_NOT_HELD) {
+			SCTP_INP_READ_LOCK(stcb->sctp_ep);
+		}
+		sctp_invoke_recv_callback(stcb->sctp_ep, stcb, control, SCTP_READ_LOCK_HELD);
+		if (inp_read_lock_held == SCTP_READ_LOCK_NOT_HELD) {
+			SCTP_INP_READ_UNLOCK(stcb->sctp_ep);
+		}
 #endif
 		sctp_wakeup_the_read_socket(stcb->sctp_ep, stcb, SCTP_SO_NOT_LOCKED);
 	}
@@ -1132,6 +1159,21 @@ sctp_deliver_reasm_check(struct sctp_tcb *stcb, struct sctp_association *asoc,
 		} else {
 			/* Can we do a PD-API for this un-ordered guy? */
 			if ((control->length >= pd_point) && (strm->pd_api_started == 0)) {
+				/*
+				 * Once on the read queue, the data is accounted
+				 * for by the socket buffer, as for ordered data.
+				 */
+				if (asoc->idata_supported) {
+					if (asoc->size_on_all_streams >= control->length) {
+						asoc->size_on_all_streams -= control->length;
+					} else {
+#ifdef INVARIANTS
+						panic("size_on_all_streams = %u smaller than control length %u", asoc->size_on_all_streams, control->length);
+#else
+						asoc->size_on_all_streams = 0;
+#endif
+					}
+				}
 				strm->pd_api_started = 1;
 				control->pdapi_started = 1;
 				sctp_add_to_readq(stcb->sctp_ep, stcb,
@@ -1333,6 +1375,13 @@ sctp_add_chk_to_control(struct sctp_queued_to_read *control,
 			if (control->on_strm_q == SCTP_ON_UNORDERED) {
 				/* Unordered */
 				TAILQ_REMOVE(&strm->uno_inqueue, control, next_instrm);
+				if (asoc->idata_supported) {
+					/*
+					 * Don't need to decrement size_on_all_streams,
+					 * since control is on the read queue.
+					 */
+					sctp_ucount_decr(asoc->cnt_on_all_streams);
+				}
 				control->on_strm_q = 0;
 			} else if (control->on_strm_q == SCTP_ON_ORDERED) {
 				/* Ordered */
@@ -1379,6 +1428,7 @@ sctp_queue_data_for_reasm(struct sctp_tcb *stcb, struct sctp_association *asoc,
 	struct sctp_stream_in *strm;
 	int do_wakeup, unordered;
 	uint32_t lenadded;
+	bool read_locked = false;
 
 	strm = &asoc->strmin[control->sinfo_stream];
 	/*
@@ -1607,6 +1657,14 @@ sctp_queue_data_for_reasm(struct sctp_tcb *stcb, struct sctp_association *asoc,
 	 */
 	if (control->first_frag_seen) {
 		next_fsn = control->fsn_included + 1;
+		/*
+		 * Once the control on the read queue is complete, the reader
+		 * may free it, so keep the read queue locked while using it.
+		 */
+		read_locked = control->on_read_q;
+		if (read_locked) {
+			SCTP_INP_READ_LOCK(stcb->sctp_ep);
+		}
 		TAILQ_FOREACH_SAFE(at, &control->reasm, sctp_next, nat) {
 			if (at->rec.data.fsn == next_fsn) {
 				/* We can add this one now to the control */
@@ -1616,7 +1674,8 @@ sctp_queue_data_for_reasm(struct sctp_tcb *stcb, struct sctp_association *asoc,
 					at->rec.data.fsn,
 					next_fsn, control->fsn_included);
 				TAILQ_REMOVE(&control->reasm, at, sctp_next);
-				lenadded = sctp_add_chk_to_control(control, strm, stcb, asoc, at, SCTP_READ_LOCK_NOT_HELD);
+				lenadded = sctp_add_chk_to_control(control, strm, stcb, asoc, at,
+				                                   read_locked ? SCTP_READ_LOCK_HELD : SCTP_READ_LOCK_NOT_HELD);
 				if (control->on_read_q) {
 					do_wakeup = 1;
 				} else {
@@ -1649,8 +1708,13 @@ sctp_queue_data_for_reasm(struct sctp_tcb *stcb, struct sctp_association *asoc,
 	}
 	if (do_wakeup) {
 #if defined(__Userspace__)
-		sctp_invoke_recv_callback(stcb->sctp_ep, stcb, control, SCTP_READ_LOCK_NOT_HELD);
+		sctp_invoke_recv_callback(stcb->sctp_ep, stcb, control, SCTP_READ_LOCK_HELD);
 #endif
+	}
+	if (read_locked) {
+		SCTP_INP_READ_UNLOCK(stcb->sctp_ep);
+	}
+	if (do_wakeup) {
 		/* Need to wakeup the reader */
 		sctp_wakeup_the_read_socket(stcb->sctp_ep, stcb, SCTP_SO_NOT_LOCKED);
 	}
@@ -2309,8 +2373,8 @@ finish_express_del:
 		need_reasm_check = 0;
 	}
 	/* check the special flag for stream resets */
-	if (((liste = TAILQ_FIRST(&asoc->resetHead)) != NULL) &&
-	    SCTP_TSN_GE(asoc->cumulative_tsn, liste->tsn)) {
+	while (((liste = TAILQ_FIRST(&asoc->resetHead)) != NULL) &&
+	       SCTP_TSN_GE(asoc->cumulative_tsn, liste->tsn)) {
 		/*
 		 * we have finished working through the backlogged TSN's now
 		 * time to reset streams. 1: call reset function. 2: free
@@ -2328,6 +2392,13 @@ finish_express_del:
 			TAILQ_FOREACH_SAFE(control, &asoc->pending_reply_queue, next, ncontrol) {
 				TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
 				strm = &asoc->strmin[control->sinfo_stream];
+				if ((control->sinfo_flags >> 8) & SCTP_DATA_UNORDERED) {
+					sctp_mark_non_revokable(asoc, control->sinfo_tsn);
+					sctp_add_to_readq(stcb->sctp_ep, stcb, control,
+					                  &stcb->sctp_socket->so_rcv, 1,
+					                  SCTP_READ_LOCK_NOT_HELD, SCTP_SO_NOT_LOCKED);
+					continue;
+				}
 				sctp_queue_data_to_stream(stcb, asoc, control, abort_flag, &need_reasm_check);
 				if (*abort_flag) {
 					return (0);
@@ -2349,6 +2420,13 @@ finish_express_del:
 				 */
 				TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
 				strm = &asoc->strmin[control->sinfo_stream];
+				if ((control->sinfo_flags >> 8) & SCTP_DATA_UNORDERED) {
+					sctp_mark_non_revokable(asoc, control->sinfo_tsn);
+					sctp_add_to_readq(stcb->sctp_ep, stcb, control,
+					                  &stcb->sctp_socket->so_rcv, 1,
+					                  SCTP_READ_LOCK_NOT_HELD, SCTP_SO_NOT_LOCKED);
+					continue;
+				}
 				sctp_queue_data_to_stream(stcb, asoc, control, abort_flag, &need_reasm_check);
 				if (*abort_flag) {
 					return (0);
@@ -5442,6 +5520,7 @@ sctp_flush_reassm_for_str_seq(struct sctp_tcb *stcb,
                               struct sctp_queued_to_read *control, int ordered, uint32_t cumtsn)
 {
 	struct sctp_tmit_chunk *chk, *nchk;
+	bool was_on_read_q = control->on_read_q;
 
 	/*
 	 * For now large messages held on the stream reasm that are
@@ -5529,6 +5608,20 @@ sctp_flush_reassm_for_str_seq(struct sctp_tcb *stcb,
 		control->on_strm_q = 0;
 	} else if (control->on_strm_q == SCTP_ON_UNORDERED) {
 		TAILQ_REMOVE(&strm->uno_inqueue, control, next_instrm);
+		if (asoc->idata_supported) {
+			if (!was_on_read_q) {
+				if (asoc->size_on_all_streams >= control->length) {
+					asoc->size_on_all_streams -= control->length;
+				} else {
+#ifdef INVARIANTS
+					panic("size_on_all_streams = %u smaller than control length %u", asoc->size_on_all_streams, control->length);
+#else
+					asoc->size_on_all_streams = 0;
+#endif
+				}
+			}
+			sctp_ucount_decr(asoc->cnt_on_all_streams);
+		}
 		control->on_strm_q = 0;
 #ifdef INVARIANTS
 	} else if (control->on_strm_q) {
@@ -5745,11 +5838,25 @@ sctp_handle_forward_tsn(struct sctp_tcb *stcb,
 				}
 			}
 			TAILQ_FOREACH(control, &stcb->sctp_ep->read_queue, next) {
+				if ((control->stcb != stcb) ||
+				    (control->spec_flags & M_NOTIFICATION)) {
+					continue;
+				}
 				if ((control->sinfo_stream == sid) &&
 				    (SCTP_MID_EQ(asoc->idata_supported, control->mid, mid))) {
-					control->pdapi_aborted = 1;
-					control->end_added = 1;
-					if (control->on_strm_q == SCTP_ON_ORDERED) {
+					/*
+					 * A FORWARD-TSN can contain repeated stream/MID
+					 * entries for the same fragmented message. Only
+					 * abort partial delivery and notify the user once.
+					 */
+					if (control->pdapi_aborted == 0) {
+						control->pdapi_aborted = 1;
+						control->end_added = 1;
+						if (control->pdapi_started) {
+							control->pdapi_started = 0;
+							strm->pd_api_started = 0;
+						}
+						if (control->on_strm_q == SCTP_ON_ORDERED) {
 						TAILQ_REMOVE(&strm->inqueue, control, next_instrm);
 						if (asoc->size_on_all_streams >= control->length) {
 							asoc->size_on_all_streams -= control->length;
@@ -5763,18 +5870,23 @@ sctp_handle_forward_tsn(struct sctp_tcb *stcb,
 						sctp_ucount_decr(asoc->cnt_on_all_streams);
 					} else if (control->on_strm_q == SCTP_ON_UNORDERED) {
 						TAILQ_REMOVE(&strm->uno_inqueue, control, next_instrm);
+						/* Read-queue entries have already left size_on_all_streams. */
+						if (asoc->idata_supported) {
+							sctp_ucount_decr(asoc->cnt_on_all_streams);
+						}
 #ifdef INVARIANTS
 					} else if (control->on_strm_q) {
 						panic("strm: %p ctl: %p unknown %d",
 						      strm, control, control->on_strm_q);
 #endif
 					}
-					control->on_strm_q = 0;
-					sctp_ulp_notify(SCTP_NOTIFY_PARTIAL_DELVIERY_INDICATION,
-					                stcb,
-					                SCTP_PARTIAL_DELIVERY_ABORTED,
-					                (void *)control,
-					                SCTP_SO_NOT_LOCKED);
+						control->on_strm_q = 0;
+						sctp_ulp_notify(SCTP_NOTIFY_PARTIAL_DELVIERY_INDICATION,
+						                stcb,
+						                SCTP_PARTIAL_DELIVERY_ABORTED,
+						                (void *)control,
+						                SCTP_SO_NOT_LOCKED);
+					}
 					break;
 				} else if ((control->sinfo_stream == sid) &&
 					   SCTP_MID_GT(asoc->idata_supported, control->mid, mid)) {

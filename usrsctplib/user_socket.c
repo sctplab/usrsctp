@@ -32,7 +32,19 @@
  *
  */
 
+#if defined(SCTP_SHUTDOWN_TRACE)
+#include <stdio.h>
+#endif
 #include <netinet/sctp_os.h>
+#include <limits.h>
+
+#ifndef UIO_MAXIOV
+#ifdef IOV_MAX
+#define UIO_MAXIOV IOV_MAX
+#else
+#define UIO_MAXIOV 16
+#endif
+#endif
 #include <netinet/sctp_pcb.h>
 #include <netinet/sctputil.h>
 #include <netinet/sctp_var.h>
@@ -60,6 +72,91 @@
 #endif
 userland_mutex_t accept_mtx;
 userland_cond_t accept_cond;
+
+struct sctp_deferred_conninput {
+	struct sctp_deferred_conninput *next;
+	void *addr;
+	size_t length;
+	uint8_t ecn_bits;
+	unsigned char data[1];
+};
+
+struct sctp_conninput_state {
+	unsigned int output_depth;
+	int draining;
+	struct sctp_deferred_conninput *head;
+	struct sctp_deferred_conninput *tail;
+};
+
+#if defined(_WIN32)
+static DWORD sctp_conninput_tls_key = TLS_OUT_OF_INDEXES;
+#else
+static pthread_key_t sctp_conninput_tls_key;
+#endif
+
+static struct sctp_conninput_state *
+sctp_conninput_get_state(void)
+{
+#if defined(_WIN32)
+	if (sctp_conninput_tls_key == TLS_OUT_OF_INDEXES)
+		return (NULL);
+	return ((struct sctp_conninput_state *)TlsGetValue(sctp_conninput_tls_key));
+#else
+	return ((struct sctp_conninput_state *)pthread_getspecific(sctp_conninput_tls_key));
+#endif
+}
+
+static int
+sctp_conninput_set_state(struct sctp_conninput_state *state)
+{
+#if defined(_WIN32)
+	return (TlsSetValue(sctp_conninput_tls_key, state) ? 0 : ENOMEM);
+#else
+	return (pthread_setspecific(sctp_conninput_tls_key, state) == 0 ? 0 : ENOMEM);
+#endif
+}
+
+int
+sctp_conninput_defer_start(void)
+{
+	struct sctp_conninput_state *state;
+
+	state = sctp_conninput_get_state();
+	if (state != NULL)
+		return (EBUSY);
+	state = (struct sctp_conninput_state *)calloc(1, sizeof(*state));
+	if (state == NULL)
+		return (ENOMEM);
+	if (sctp_conninput_set_state(state) != 0) {
+		free(state);
+		return (ENOMEM);
+	}
+	return (0);
+}
+
+void
+sctp_conn_output_enter(void)
+{
+	struct sctp_conninput_state *state;
+
+	state = sctp_conninput_get_state();
+	if (state != NULL)
+		state->output_depth++;
+}
+
+void
+sctp_conn_output_leave(void)
+{
+	struct sctp_conninput_state *state;
+
+	state = sctp_conninput_get_state();
+	if (state == NULL)
+		return;
+	KASSERT(state->output_depth > 0,
+	        ("sctp_conn_output_leave: unbalanced callback"));
+	state->output_depth--;
+}
+
 #if defined(_WIN32)
 #include <time.h>
 #include <sys/timeb.h>
@@ -73,7 +170,7 @@ MALLOC_DEFINE(M_SONAME, "sctp_soname", "sctp soname");
 #define MAXLEN_MBUF_CHAIN  32
 
 /* Prototypes */
-extern int sctp_sosend(struct socket *so, struct sockaddr *addr, struct uio *uio,
+extern int sctp_sosend(struct socket *so, struct sockaddr *addr, sctp_uio_t *uio,
                        struct mbuf *top, struct mbuf *control, int flags,
                        /* proc is a dummy in __Userspace__ and will not be passed to sctp_lower_sosend */
                        struct proc *p);
@@ -91,11 +188,16 @@ static void init_sync(void) {
 		exit (-1);
 	}
 #endif
+	sctp_conninput_tls_key = TlsAlloc();
+	if (sctp_conninput_tls_key == TLS_OUT_OF_INDEXES)
+		abort();
 	InitializeConditionVariable(&accept_cond);
 	InitializeCriticalSection(&accept_mtx);
 #else
 	pthread_mutexattr_t mutex_attr;
 
+	if (pthread_key_create(&sctp_conninput_tls_key, NULL) != 0)
+		abort();
 	pthread_mutexattr_init(&mutex_attr);
 #ifdef INVARIANTS
 	pthread_mutexattr_settype(&mutex_attr, PTHREAD_MUTEX_ERRORCHECK);
@@ -244,6 +346,52 @@ sodealloc(struct socket *so)
 	free(so);
 }
 
+/*
+ * Take a reference on a socket for an upcall, but only if it already has one.
+ * A socket without references has been closed and is being freed, or is
+ * a connection not accepted yet, which only its listen queue may free.
+ * The caller must ensure that the socket has not been deallocated yet,
+ * for instance by holding the lock of an association still pointing to it.
+ * Returns 1 if a reference was taken, 0 otherwise.
+ */
+int
+sotryref(struct socket *so)
+{
+	int referenced = 0;
+
+	SOCK_LOCK(so);
+	if (so->so_count > 0) {
+		soref(so);
+		referenced = 1;
+	}
+	SOCK_UNLOCK(so);
+	return (referenced);
+}
+
+int
+sotryref_callback(struct socket *so, struct sctp_inpcb *inp)
+{
+	int referenced = 0;
+
+	/*
+	 * The listener's accept queue owns an unaccepted child even before
+	 * it has an application reference. Serialize this check with accept
+	 * and sofree, then take the callback reference while holding the
+	 * socket lock. The lock order matches sofree and accept.
+	 */
+	ACCEPT_LOCK();
+	SOCK_LOCK(so);
+	if (((so->so_count > 0) ||
+	     ((so->so_qstate & (SQ_INCOMP | SQ_COMP)) != 0)) &&
+	    (atomic_fetchadd_int(&inp->recv_callback_closing, 0) == 0)) {
+		soref(so);
+		referenced = 1;
+	}
+	SOCK_UNLOCK(so);
+	ACCEPT_UNLOCK();
+	return (referenced);
+}
+
 /* Taken from  /src/sys/kern/uipc_socket.c
  * and modified for __Userspace__
  */
@@ -307,14 +455,44 @@ sofree(struct socket *so)
 
 
 
+static void
+so_mark_recv_callbacks_closing(struct socket *so)
+{
+	if (so->so_pcb != NULL) {
+		struct sctp_inpcb *inp = so->so_pcb;
+
+		atomic_add_int(&inp->recv_callback_closing, 1);
+	}
+}
+
 /* Taken from  /src/sys/kern/uipc_socket.c */
 void
 soabort(struct socket *so)
 {
+	/*
+	 * Mark the endpoint before sctp_abort() detaches it from the socket.
+	 * Otherwise so_pcb is NULL by the time the callback queue is closed.
+	 */
+	SOCK_LOCK(so);
+	if (so->so_abort_started) {
+		SOCK_UNLOCK(so);
+		return;
+	}
+	so->so_abort_started = 1;
+	/*
+	 * Keep the socket alive while sctp_abort() runs without the socket
+	 * locks. A callback may release its own reference concurrently.
+	 */
+	soref(so);
+	so_mark_recv_callbacks_closing(so);
+	SOCK_UNLOCK(so);
 	sctp_abort(so);
 	ACCEPT_LOCK();
 	SOCK_LOCK(so);
-	sofree(so);
+	sorele(so);
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 }
 
 
@@ -586,6 +764,8 @@ copyiniov(struct iovec *iovp, u_int iovcnt, struct iovec **iov, int error)
 		return (error);
 	iovlen = iovcnt * sizeof (struct iovec);
 	*iov = malloc(iovlen); /*, M_IOV, M_WAITOK); */
+	if (*iov == NULL)
+		return (ENOMEM);
 	error = copyin(iovp, *iov, iovlen);
 	if (error) {
 		free(*iov); /*, M_IOV); */
@@ -596,32 +776,32 @@ copyiniov(struct iovec *iovp, u_int iovcnt, struct iovec **iov, int error)
 
 /* (__Userspace__) version of uiomove */
 int
-uiomove(void *cp, int n, struct uio *uio)
+uiomove(void *cp, int n, sctp_uio_t *uio)
 {
 	struct iovec *iov;
 	size_t cnt;
 	int error = 0;
 
-	if ((uio->uio_rw != UIO_READ) &&
-	    (uio->uio_rw != UIO_WRITE)) {
+	if ((uio->sctp_uio_rw != SCTP_UIO_READ) &&
+	    (uio->sctp_uio_rw != SCTP_UIO_WRITE)) {
 		return (EINVAL);
 	}
 
-	while (n > 0 && uio->uio_resid) {
-		iov = uio->uio_iov;
+	while (n > 0 && uio->sctp_uio_resid) {
+		iov = uio->sctp_uio_iov;
 		cnt = iov->iov_len;
 		if (cnt == 0) {
-			uio->uio_iov++;
-			uio->uio_iovcnt--;
+			uio->sctp_uio_iov++;
+			uio->sctp_uio_iovcnt--;
 			continue;
 		}
 		if (cnt > (size_t)n)
 			cnt = n;
 
-		switch (uio->uio_segflg) {
+		switch (uio->sctp_uio_segflg) {
 
-		case UIO_USERSPACE:
-			if (uio->uio_rw == UIO_READ)
+		case SCTP_UIO_USERSPACE:
+			if (uio->sctp_uio_rw == SCTP_UIO_READ)
 				error = copyout(cp, iov->iov_base, cnt);
 			else
 				error = copyin(iov->iov_base, cp, cnt);
@@ -629,8 +809,8 @@ uiomove(void *cp, int n, struct uio *uio)
 				goto out;
 			break;
 
-		case UIO_SYSSPACE:
-			if (uio->uio_rw == UIO_READ)
+		case SCTP_UIO_SYSSPACE:
+			if (uio->sctp_uio_rw == SCTP_UIO_READ)
 				memcpy(iov->iov_base, cp, cnt);
 			else
 				memcpy(cp, iov->iov_base, cnt);
@@ -638,8 +818,8 @@ uiomove(void *cp, int n, struct uio *uio)
 		}
 		iov->iov_base = (char *)iov->iov_base + cnt;
 		iov->iov_len -= cnt;
-		uio->uio_resid -= cnt;
-		uio->uio_offset += (off_t)cnt;
+		uio->sctp_uio_resid -= cnt;
+		uio->sctp_uio_offset += (off_t)cnt;
 		cp = (char *)cp + cnt;
 		n -= (int)cnt;
 	}
@@ -736,7 +916,7 @@ userspace_sctp_sendmsg(struct socket *so,
                        uint32_t context)
 {
 	struct sctp_sndrcvinfo sndrcvinfo, *sinfo = &sndrcvinfo;
-	struct uio auio;
+	sctp_uio_t auio;
 	struct iovec iov[1];
 
 	memset(sinfo, 0, sizeof(struct sctp_sndrcvinfo));
@@ -773,15 +953,15 @@ userspace_sctp_sendmsg(struct socket *so,
 	iov[0].iov_base = (caddr_t)data;
 	iov[0].iov_len = len;
 
-	auio.uio_iov =  iov;
-	auio.uio_iovcnt = 1;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_WRITE;
-	auio.uio_offset = 0;			/* XXX */
-	auio.uio_resid = len;
+	auio.sctp_uio_iov =  iov;
+	auio.sctp_uio_iovcnt = 1;
+	auio.sctp_uio_segflg = SCTP_UIO_USERSPACE;
+	auio.sctp_uio_rw = SCTP_UIO_WRITE;
+	auio.sctp_uio_offset = 0;			/* XXX */
+	auio.sctp_uio_resid = len;
 	errno = sctp_lower_sosend(so, to, &auio, NULL, NULL, 0, sinfo);
 	if (errno == 0) {
-		return (len - auio.uio_resid);
+		return (len - auio.sctp_uio_resid);
 	} else {
 		return (-1);
 	}
@@ -800,9 +980,10 @@ usrsctp_sendv(struct socket *so,
               int flags)
 {
 	struct sctp_sndrcvinfo sinfo;
-	struct uio auio;
+	sctp_uio_t auio;
 	struct iovec iov[1];
 	int use_sinfo;
+	ssize_t result;
 	sctp_assoc_t *assoc_id;
 
 	if (so == NULL) {
@@ -889,21 +1070,23 @@ usrsctp_sendv(struct socket *so,
 	iov[0].iov_base = (caddr_t)data;
 	iov[0].iov_len = len;
 
-	auio.uio_iov =  iov;
-	auio.uio_iovcnt = 1;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_WRITE;
-	auio.uio_offset = 0;			/* XXX */
-	auio.uio_resid = len;
+	auio.sctp_uio_iov =  iov;
+	auio.sctp_uio_iovcnt = 1;
+	auio.sctp_uio_segflg = SCTP_UIO_USERSPACE;
+	auio.sctp_uio_rw = SCTP_UIO_WRITE;
+	auio.sctp_uio_offset = 0;			/* XXX */
+	auio.sctp_uio_resid = len;
 	errno = sctp_lower_sosend(so, to, &auio, NULL, NULL, flags, use_sinfo ? &sinfo : NULL);
 	if (errno == 0) {
 		if ((to != NULL) && (assoc_id != NULL)) {
 			*assoc_id = usrsctp_getassocid(so, to);
 		}
-		return (len - auio.uio_resid);
+		result = (ssize_t)(len - auio.sctp_uio_resid);
 	} else {
-		return (-1);
+		result = -1;
 	}
+	sctp_dispatch_recv_callbacks();
+	return (result);
 }
 
 
@@ -921,7 +1104,7 @@ userspace_sctp_sendmbuf(struct socket *so,
 {
 
 	struct sctp_sndrcvinfo sndrcvinfo, *sinfo = &sndrcvinfo;
-	/*    struct uio auio;
+	/*    sctp_uio_t auio;
 	      struct iovec iov[1]; */
 	int error = 0;
 	int uflags = 0;
@@ -984,7 +1167,7 @@ userspace_sctp_recvmsg(struct socket *so,
     struct sctp_sndrcvinfo *sinfo,
     int *msg_flags)
 {
-	struct uio auio;
+	sctp_uio_t auio;
 	struct iovec iov[SCTP_SMALL_IOVEC_SIZE];
 	struct iovec *tiov;
 	int iovlen = 1;
@@ -996,21 +1179,21 @@ userspace_sctp_recvmsg(struct socket *so,
 	iov[0].iov_base = dbuf;
 	iov[0].iov_len = len;
 
-	auio.uio_iov = iov;
-	auio.uio_iovcnt = iovlen;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_READ;
-	auio.uio_offset = 0;			/* XXX */
-	auio.uio_resid = 0;
+	auio.sctp_uio_iov = iov;
+	auio.sctp_uio_iovcnt = iovlen;
+	auio.sctp_uio_segflg = SCTP_UIO_USERSPACE;
+	auio.sctp_uio_rw = SCTP_UIO_READ;
+	auio.sctp_uio_offset = 0;			/* XXX */
+	auio.sctp_uio_resid = 0;
 	tiov = iov;
 	for (i = 0; i <iovlen; i++, tiov++) {
-		if ((auio.uio_resid += tiov->iov_len) < 0) {
+		if ((auio.sctp_uio_resid += tiov->iov_len) < 0) {
 			error = EINVAL;
 			SCTP_PRINTF("%s: error = %d\n", __func__, error);
 			return (-1);
 		}
 	}
-	ulen = auio.uio_resid;
+	ulen = auio.sctp_uio_resid;
 	if (fromlenp != NULL) {
 		fromlen = *fromlenp;
 	} else {
@@ -1021,9 +1204,9 @@ userspace_sctp_recvmsg(struct socket *so,
 		    (struct sctp_sndrcvinfo *)sinfo, 1);
 
 	if (error) {
-		if ((auio.uio_resid != ulen) &&
+		if ((auio.sctp_uio_resid != ulen) &&
 		    (error == EINTR ||
-#if !defined(__NetBSD__)
+#if defined(ERESTART)
 		     error == ERESTART ||
 #endif
 		     error == EWOULDBLOCK)) {
@@ -1055,7 +1238,7 @@ userspace_sctp_recvmsg(struct socket *so,
 	}
 	if (error == 0) {
 		/* ready return value */
-		return (ulen - auio.uio_resid);
+		return (ulen - auio.sctp_uio_resid);
 	} else {
 		SCTP_PRINTF("%s: error = %d\n", __func__, error);
 		return (-1);
@@ -1073,7 +1256,7 @@ usrsctp_recvv(struct socket *so,
     unsigned int *infotype,
     int *msg_flags)
 {
-	struct uio auio;
+	sctp_uio_t auio;
 	struct iovec iov[SCTP_SMALL_IOVEC_SIZE];
 	struct iovec *tiov;
 	int iovlen = 1;
@@ -1091,20 +1274,20 @@ usrsctp_recvv(struct socket *so,
 	iov[0].iov_base = dbuf;
 	iov[0].iov_len = len;
 
-	auio.uio_iov = iov;
-	auio.uio_iovcnt = iovlen;
-	auio.uio_segflg = UIO_USERSPACE;
-	auio.uio_rw = UIO_READ;
-	auio.uio_offset = 0;			/* XXX */
-	auio.uio_resid = 0;
+	auio.sctp_uio_iov = iov;
+	auio.sctp_uio_iovcnt = iovlen;
+	auio.sctp_uio_segflg = SCTP_UIO_USERSPACE;
+	auio.sctp_uio_rw = SCTP_UIO_READ;
+	auio.sctp_uio_offset = 0;			/* XXX */
+	auio.sctp_uio_resid = 0;
 	tiov = iov;
 	for (i = 0; i <iovlen; i++, tiov++) {
-		if ((auio.uio_resid += tiov->iov_len) < 0) {
+		if ((auio.sctp_uio_resid += tiov->iov_len) < 0) {
 			errno = EINVAL;
 			return (-1);
 		}
 	}
-	ulen = auio.uio_resid;
+	ulen = auio.sctp_uio_resid;
 	if (fromlenp != NULL) {
 		fromlen = *fromlenp;
 	} else {
@@ -1114,9 +1297,9 @@ usrsctp_recvv(struct socket *so,
 		    from, fromlen, msg_flags,
 		    (struct sctp_sndrcvinfo *)&seinfo, 1);
 	if (errno) {
-		if ((auio.uio_resid != ulen) &&
+		if ((auio.sctp_uio_resid != ulen) &&
 		    (errno == EINTR ||
-#if !defined(__NetBSD__)
+#if defined(ERESTART)
 		     errno == ERESTART ||
 #endif
 		     errno == EWOULDBLOCK)) {
@@ -1180,7 +1363,7 @@ usrsctp_recvv(struct socket *so,
 	if ((fromlenp != NULL) &&
 	    (fromlen > 0) &&
 	    (from != NULL) &&
-	    (ulen > auio.uio_resid)) {
+	    (ulen > auio.sctp_uio_resid)) {
 		switch (from->sa_family) {
 #if defined(INET)
 		case AF_INET:
@@ -1206,7 +1389,7 @@ usrsctp_recvv(struct socket *so,
 out:
 	if (errno == 0) {
 		/* ready return value */
-		return (ulen - auio.uio_resid);
+		return (ulen - auio.sctp_uio_resid);
 	} else {
 		return (-1);
 	}
@@ -1252,6 +1435,7 @@ socreate(int dom, struct socket **aso, int type, int proto)
 	TAILQ_INIT(&so->so_comp);
 	so->so_type = type;
 	so->so_count = 1;
+	so->so_app_ref = 1;
 	so->so_dom = dom;
 	/*
 	 * Auto-sizing of socket buffers is managed by the protocols and
@@ -1632,6 +1816,7 @@ user_accept(struct socket *head,  struct sockaddr **name, socklen_t *namelen, st
 	 */
 	SOCK_LOCK(so);			/* soref() and so_state update */
 	soref(so);			/* file descriptor reference */
+	so->so_app_ref = 1;
 
 	TAILQ_REMOVE(&head->so_comp, so, so_list);
 	head->so_qlen--;
@@ -1649,6 +1834,20 @@ user_accept(struct socket *head,  struct sockaddr **name, socklen_t *namelen, st
 
 	error = soaccept(so, &sa);
 	if (error) {
+		/*
+		 * The socket reference was transferred before it was removed
+		 * from the accept queue. If protocol accept fails, return that
+		 * reference unless a concurrent callback close already did so.
+		 */
+		ACCEPT_LOCK();
+		SOCK_LOCK(so);
+		if (so->so_app_ref) {
+			so->so_app_ref = 0;
+			sorele(so);
+		} else {
+			SOCK_UNLOCK(so);
+			ACCEPT_UNLOCK();
+		}
 		/*
 		 * return a namelen of zero for older code which might
 		 * ignore the return value from accept.
@@ -1790,6 +1989,7 @@ usrsctp_peeloff(struct socket *head, sctp_assoc_t id)
 	ACCEPT_LOCK();
 	SOCK_LOCK(so);
 	soref(so);
+	so->so_app_ref = 1;
 	TAILQ_REMOVE(&head->so_comp, so, so_list);
 	head->so_qlen--;
 	so->so_state |= (head->so_state & SS_NBIO);
@@ -1932,10 +2132,10 @@ int user_connect(struct socket *so, struct sockaddr *sa)
 		error = pthread_cond_wait(SOCK_COND(so), SOCK_MTX(so));
 #endif
 		if (error) {
-#if defined(__NetBSD__)
-			if (error == EINTR) {
-#else
+#if defined(ERESTART)
 			if (error == EINTR || error == ERESTART) {
+#else
+			if (error == EINTR) {
 #endif
 				interrupted = 1;
 			}
@@ -1952,7 +2152,7 @@ bad:
 	if (!interrupted) {
 		so->so_state &= ~SS_ISCONNECTING;
 	}
-#if !defined(__NetBSD__)
+#if defined(ERESTART)
 	if (error == ERESTART) {
 		error = EINTR;
 	}
@@ -1987,7 +2187,11 @@ int userspace_connect(struct socket *so, struct sockaddr *name, int namelen)
 
 void
 usrsctp_close(struct socket *so) {
+	int conninput_defer_started = 0;
+
 	if (so != NULL) {
+		if (sctp_conninput_defer_start() == 0)
+			conninput_defer_started = 1;
 		if (so->so_options & SCTP_SO_ACCEPTCONN) {
 			struct socket *sp;
 
@@ -2005,7 +2209,39 @@ usrsctp_close(struct socket *so) {
 		}
 		ACCEPT_LOCK();
 		SOCK_LOCK(so);
-		sorele(so);
+		so_mark_recv_callbacks_closing(so);
+		if (so->so_app_ref) {
+			/* Release only the reference transferred to the application. */
+			so->so_app_ref = 0;
+			sorele(so);
+		} else {
+			int abort_socket = (!so->so_abort_started && (so->so_pcb != NULL));
+
+			/*
+			 * A socket without an application reference is still owned by
+			 * its accept queue or by outstanding internal references. Queue
+			 * state is used only to unlink it, never to infer reference
+			 * ownership.
+			 */
+			if ((so->so_qstate & (SQ_INCOMP | SQ_COMP)) != 0 &&
+			    so->so_head != NULL) {
+				if (so->so_qstate & SQ_COMP) {
+					TAILQ_REMOVE(&so->so_head->so_comp, so, so_list);
+					so->so_head->so_qlen--;
+				} else {
+					TAILQ_REMOVE(&so->so_head->so_incomp, so, so_list);
+					so->so_head->so_incqlen--;
+				}
+				so->so_qstate &= ~(SQ_INCOMP | SQ_COMP);
+				so->so_head = NULL;
+			}
+			SOCK_UNLOCK(so);
+			ACCEPT_UNLOCK();
+			if (abort_socket)
+				soabort(so);
+		}
+		if (conninput_defer_started)
+			sctp_conninput_drain();
 	}
 }
 
@@ -2032,11 +2268,15 @@ usrsctp_shutdown(struct socket *so, int how)
 	if (how != SHUT_RD) {
 		errno = sctp_shutdown(so);
 		if (errno) {
+#if defined(__Userspace__)
+			sctp_dispatch_recv_callbacks();
+#endif
 			return (-1);
-		} else {
-			return (0);
 		}
 	}
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 	return (0);
 }
 
@@ -2054,14 +2294,52 @@ usrsctp_finish(void)
 	}
 	if (SCTP_INP_INFO_TRYLOCK()) {
 		if (!LIST_EMPTY(&SCTP_BASE_INFO(listhead))) {
+#if defined(SCTP_SHUTDOWN_TRACE)
+			struct sctp_inpcb *inp;
+			struct sctp_tcb *stcb;
+			unsigned int endpoint_count = 0;
+
+			LIST_FOREACH(inp, &SCTP_BASE_INFO(listhead), sctp_list) {
+				struct sctp_queued_to_read *control;
+				unsigned int readq_count = 0;
+
+				TAILQ_FOREACH(control, &inp->read_queue, next) {
+					readq_count++;
+				}
+				endpoint_count++;
+				fprintf(stderr, "SCTP_FINISH_BLOCKED endpoint=%p socket=%p flags=0x%08x readq=%u thread=%llu\n",
+				        (void *)inp, (void *)inp->sctp_socket, inp->sctp_flags,
+				        readq_count, (unsigned long long)pthread_self());
+				LIST_FOREACH(stcb, &inp->sctp_asoc_list, sctp_tcblist) {
+					struct sctp_timer *tmr = &stcb->asoc.strreset_timer;
+
+					fprintf(stderr, "SCTP_FINISH_ASSOC endpoint=%p stcb=%p assoc_id=%u state=0x%x refcnt=%u timer_type=%d timer_self=%p timer_ep=%p timer_tcb=%p timer_ticks=%u stopped_from=0x%x\n",
+					        (void *)inp, (void *)stcb, (unsigned int)stcb->asoc.assoc_id,
+					        stcb->asoc.state, (unsigned int)stcb->asoc.refcnt,
+					        tmr->type, tmr->self, tmr->ep, tmr->tcb,
+					        tmr->ticks, tmr->stopped_from);
+				}
+			}
+			fprintf(stderr, "SCTP_FINISH_BLOCKED endpoints=%u\n", endpoint_count);
+#endif
 			SCTP_INP_INFO_RUNLOCK();
 			return (-1);
 		}
 		SCTP_INP_INFO_RUNLOCK();
 	} else {
+#if defined(SCTP_SHUTDOWN_TRACE)
+		fprintf(stderr, "SCTP_FINISH_BLOCKED endpoint-list-lock-busy thread=%llu\n",
+		        (unsigned long long)pthread_self());
+#endif
 		return (-1);
 	}
 	sctp_finish();
+#if defined(_WIN32)
+	TlsFree(sctp_conninput_tls_key);
+	sctp_conninput_tls_key = TLS_OUT_OF_INDEXES;
+#else
+	pthread_key_delete(sctp_conninput_tls_key);
+#endif
 #if defined(_WIN32)
 	DeleteConditionVariable(&accept_cond);
 	DeleteCriticalSection(&accept_mtx);
@@ -2692,6 +2970,7 @@ usrsctp_getpaddrs(struct socket *so, sctp_assoc_t id, struct sockaddr **raddrs)
 		errno = EFAULT;
 		return (-1);
 	}
+	*raddrs = NULL;
 	/* When calling getsockopt(), the value contains the assoc_id. */
 	size_of_addresses = (uint32_t)id;
 	opt_len = (socklen_t)sizeof(uint32_t);
@@ -2753,6 +3032,9 @@ usrsctp_freepaddrs(struct sockaddr *addrs)
 	/* Take away the hidden association id */
 	void *fr_addr;
 
+	if (addrs == NULL) {
+		return;
+	}
 	fr_addr = (void *)((caddr_t)addrs - offsetof(struct sctp_getaddresses, addr));
 	/* Now free it */
 	free(fr_addr);
@@ -2772,6 +3054,7 @@ usrsctp_getladdrs(struct socket *so, sctp_assoc_t id, struct sockaddr **raddrs)
 		errno = EFAULT;
 		return (-1);
 	}
+	*raddrs = NULL;
 	size_of_addresses = 0;
 	opt_len = (socklen_t)sizeof(uint32_t);
 	if (usrsctp_getsockopt(so, IPPROTO_SCTP, SCTP_GET_LOCAL_ADDR_SIZE, &size_of_addresses, &opt_len) != 0) {
@@ -2832,6 +3115,9 @@ usrsctp_freeladdrs(struct sockaddr *addrs)
 	/* Take away the hidden association id */
 	void *fr_addr;
 
+	if (addrs == NULL) {
+		return;
+	}
 	fr_addr = (void *)((caddr_t)addrs - offsetof(struct sctp_getaddresses, addr));
 	/* Now free it */
 	free(fr_addr);
@@ -3271,8 +3557,8 @@ usrsctp_crc32c(void *buffer, size_t length)
 	return (base);
 }
 
-void
-usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bits)
+static void
+sctp_conninput_process(void *addr, const void *buffer, size_t length, uint8_t ecn_bits)
 {
 	struct sockaddr_conn src, dst;
 	struct mbuf *m, *mm;
@@ -3331,6 +3617,58 @@ usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bit
 		sctp_m_freem(m);
 	}
 	return;
+}
+
+void
+usrsctp_conninput(void *addr, const void *buffer, size_t length, uint8_t ecn_bits)
+{
+	struct sctp_conninput_state *state;
+	struct sctp_deferred_conninput *packet;
+
+	state = sctp_conninput_get_state();
+	if (state == NULL || state->output_depth == 0) {
+		sctp_conninput_process(addr, buffer, length, ecn_bits);
+		return;
+	}
+	if (length > (size_t)-1 - sizeof(*packet) + 1)
+		return;
+	packet = (struct sctp_deferred_conninput *)malloc(sizeof(*packet) - 1 + length);
+	if (packet == NULL)
+		return;
+	packet->next = NULL;
+	packet->addr = addr;
+	packet->length = length;
+	packet->ecn_bits = ecn_bits;
+	memcpy(packet->data, buffer, length);
+	if (state->tail != NULL)
+		state->tail->next = packet;
+	else
+		state->head = packet;
+	state->tail = packet;
+}
+
+void
+sctp_conninput_drain(void)
+{
+	struct sctp_conninput_state *state;
+	struct sctp_deferred_conninput *packet;
+
+	state = sctp_conninput_get_state();
+	if (state == NULL || state->draining)
+		return;
+	KASSERT(state->output_depth == 0,
+	        ("sctp_conninput_drain: output callback still active"));
+	state->draining = 1;
+	while ((packet = state->head) != NULL) {
+		state->head = packet->next;
+		if (state->head == NULL)
+			state->tail = NULL;
+		sctp_conninput_process(packet->addr, packet->data,
+		                       packet->length, packet->ecn_bits);
+		free(packet);
+	}
+	sctp_conninput_set_state(NULL);
+	free(state);
 }
 
 void usrsctp_handle_timers(uint32_t elapsed_milliseconds)

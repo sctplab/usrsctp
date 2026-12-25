@@ -28,7 +28,7 @@ dnl OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 dnl SUCH DAMAGE.
 dnl
 
-AC_INIT([libusrsctp], [0.9.5.0])
+AC_INIT([libusrsctp], [0.9.6.0])
 AM_INIT_AUTOMAKE([foreign])
 
 AC_PROG_CC
@@ -36,16 +36,15 @@ AC_PROG_LIBTOOL
 AC_CANONICAL_HOST
 AC_CONFIG_MACRO_DIR([m4])
 
-dnl Disable pkg_config support for now
-dnl PKG_PROG_PKG_CONFIG
-dnl PKG_INSTALLDIR
-
 LIBCFLAGS="-DSCTP_PROCESS_LEVEL_LOCKS -DSCTP_SIMPLE_ALLOCATOR -D__Userspace__"
 APPCFLAGS=""
 
 case $host_os in
 darwin*)
   CFLAGS="$CFLAGS -std=c99 -Wno-deprecated-declarations -D__APPLE_USE_RFC_2292"
+  ;;
+*qnx*)
+  CFLAGS="$CFLAGS -std=c99 -D_QNX_SOURCE"
   ;;
 dragonfly*)
   CFLAGS="$CFLAGS -std=c99 -pthread"
@@ -57,6 +56,10 @@ freebsd*)
     LDFLAGS="$LDFLAGS -Qunused-arguments"
   fi
   ;;
+gnu*)
+  CFLAGS="$CFLAGS -pthread"
+  LDFLAGS="$LDFLAGS -pthread"
+  ;;
 linux*)
   CFLAGS="$CFLAGS -std=c99 -pthread -D_GNU_SOURCE -Wno-address-of-packed-member"
   ;;
@@ -67,7 +70,8 @@ openbsd*)
   CFLAGS="$CFLAGS -std=c99 -pthread"
   ;;
 solaris*)
-  CFLAGS="$CFLAGS -D_XPG4_2"
+  CFLAGS="$CFLAGS -pthread -D_XPG4_2 -D__EXTENSIONS__"
+  LDFLAGS="$LDFLAGS -pthread"
   ;;
 esac
 
@@ -139,6 +143,12 @@ AC_ARG_ENABLE(programs,
                   [build example programs @<:@default=yes@:>@]),
     enable_programs=$enableval,enable_programs=yes)
 AM_CONDITIONAL([COND_PROGRAMS], [test "$enable_programs" = yes])
+AM_CONDITIONAL([COND_INET], [test "$enable_inet" = yes])
+
+AC_ARG_ENABLE(pkg-config,
+  AS_HELP_STRING([--enable-pkg-config], [install the pkg-config metadata]),
+  [enable_pkg_config=$enableval], [enable_pkg_config=no])
+AM_CONDITIONAL([INSTALL_PKGCONFIG], [test "x$enable_pkg_config" = "xyes"])
 
 AC_CHECK_TYPE(size_t)
 AC_CHECK_TYPE(ssize_t)
@@ -147,7 +157,10 @@ AC_CHECK_FUNCS(socket, , AC_CHECK_LIB(socket, socket))
 AC_CHECK_FUNCS(inet_addr, , AC_CHECK_LIB(nsl, inet_addr))
 
 AC_CHECK_HEADERS(stdatomic.h)
-AC_CHECK_HEADERS(sys/queue.h)
+case $host_os in
+  *qnx*) ;;
+  *) AC_CHECK_HEADERS(sys/queue.h) ;;
+esac
 AC_CHECK_HEADERS(linux/if_addr.h, [], [], [#include <sys/socket.h>])
 AC_CHECK_HEADERS(linux/rtnetlink.h, [], [], [#include <sys/socket.h>])
 AC_CHECK_HEADERS(netinet/ip_icmp.h, [], [], [#include <netinet/ip.h>])
@@ -181,6 +194,8 @@ AC_CHECK_MEMBER(struct sockaddr_in6.sin6_len,
 
 x_save_CFLAGS="$CFLAGS"
 CFLAGS="$CFLAGS -I$srcdir"
+# Do not reuse a member result from a cache created for another target.
+unset ac_cv_member_struct_sockaddr_conn_sconn_len
 AC_CHECK_MEMBER(struct sockaddr_conn.sconn_len,
                 AC_DEFINE(HAVE_SCONN_LEN, 1, [Define this if your userland stack has sconn_len in sockaddr_conn struct.]),,
                 [#include "usrsctplib/usrsctp.h"])
@@ -200,6 +215,6 @@ AC_C_BIGENDIAN
 
 AC_SUBST([LIBCFLAGS])
 AC_SUBST([APPCFLAGS])
-dnl AC_CONFIG_FILES([usrsctp.pc])
+AC_CONFIG_FILES([usrsctp.pc])
 AC_CONFIG_FILES(usrsctplib/Makefile programs/Makefile Makefile)
 AC_OUTPUT

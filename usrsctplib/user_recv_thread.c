@@ -1,3 +1,8 @@
+/* GNU Hurd's glibc exposes struct in6_pktinfo under _GNU_SOURCE. */
+#if defined(__GNU__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 /*-
  * Copyright (c) 2009-2010 Brad Penoff
  * Copyright (c) 2009-2010 Humaira Kamal
@@ -36,7 +41,11 @@
 #include <unistd.h>
 #include <pthread.h>
 #if !defined(__DragonFly__) && !defined(__FreeBSD__) && !defined(__NetBSD__)
+#ifdef __SWITCH__
+#include <sys/_iovec.h>
+#else
 #include <sys/uio.h>
+#endif
 #else
 #include <user_ip6_var.h>
 #endif
@@ -306,6 +315,9 @@ recv_function_raw(void *arg)
 	memset(&dst, 0, sizeof(struct sockaddr_in));
 
 	recvmbuf = malloc(sizeof(struct mbuf *) * MAXLEN_MBUF_CHAIN);
+	if (recvmbuf == NULL) {
+		return (NULL);
+	}
 
 	while (1) {
 		for (i = 0; i < to_fill; i++) {
@@ -314,6 +326,12 @@ recv_function_raw(void *arg)
 			   Have tried both sending and receiving
 			 */
 			recvmbuf[i] = sctp_get_mbuf_for_msg(iovlen, want_header, M_NOWAIT, want_ext, MT_DATA);
+			if (recvmbuf[i] == NULL) {
+				while (i > 0)
+					m_free(recvmbuf[--i]);
+				free(recvmbuf);
+				return (NULL);
+			}
 #if !defined(_WIN32)
 			recv_iovec[i].iov_base = (caddr_t)recvmbuf[i]->m_data;
 			recv_iovec[i].iov_len = iovlen;
@@ -493,6 +511,9 @@ recv_function_raw6(void *arg)
 	sctp_userspace_set_threadname("SCTP/IP6 rcv");
 
 	recvmbuf6 = malloc(sizeof(struct mbuf *) * MAXLEN_MBUF_CHAIN);
+	if (recvmbuf6 == NULL) {
+		return (NULL);
+	}
 
 	for (;;) {
 		for (i = 0; i < to_fill; i++) {
@@ -501,6 +522,12 @@ recv_function_raw6(void *arg)
 			   Have tried both sending and receiving
 			 */
 			recvmbuf6[i] = sctp_get_mbuf_for_msg(iovlen, want_header, M_NOWAIT, want_ext, MT_DATA);
+			if (recvmbuf6[i] == NULL) {
+				while (i > 0)
+					m_free(recvmbuf6[--i]);
+				free(recvmbuf6);
+				return (NULL);
+			}
 #if !defined(_WIN32)
 			recv_iovec[i].iov_base = (caddr_t)recvmbuf6[i]->m_data;
 			recv_iovec[i].iov_len = iovlen;
@@ -691,6 +718,9 @@ recv_function_udp(void *arg)
 	sctp_userspace_set_threadname("SCTP/UDP/IP4 rcv");
 
 	udprecvmbuf = malloc(sizeof(struct mbuf *) * MAXLEN_MBUF_CHAIN);
+	if (udprecvmbuf == NULL) {
+		return (NULL);
+	}
 
 	while (1) {
 		for (i = 0; i < to_fill; i++) {
@@ -699,6 +729,12 @@ recv_function_udp(void *arg)
 			   Have tried both sending and receiving
 			 */
 			udprecvmbuf[i] = sctp_get_mbuf_for_msg(iovlen, want_header, M_NOWAIT, want_ext, MT_DATA);
+			if (udprecvmbuf[i] == NULL) {
+				while (i > 0)
+					m_free(udprecvmbuf[--i]);
+				free(udprecvmbuf);
+				return (NULL);
+			}
 #if !defined(_WIN32)
 			iov[i].iov_base = (caddr_t)udprecvmbuf[i]->m_data;
 			iov[i].iov_len = iovlen;
@@ -903,6 +939,9 @@ recv_function_udp6(void *arg)
 	sctp_userspace_set_threadname("SCTP/UDP/IP6 rcv");
 
 	udprecvmbuf6 = malloc(sizeof(struct mbuf *) * MAXLEN_MBUF_CHAIN);
+	if (udprecvmbuf6 == NULL) {
+		return (NULL);
+	}
 	while (1) {
 		for (i = 0; i < to_fill; i++) {
 			/* Not getting the packet header. Tests with chain of one run
@@ -910,6 +949,12 @@ recv_function_udp6(void *arg)
 			   Have tried both sending and receiving
 			 */
 			udprecvmbuf6[i] = sctp_get_mbuf_for_msg(iovlen, want_header, M_NOWAIT, want_ext, MT_DATA);
+			if (udprecvmbuf6[i] == NULL) {
+				while (i > 0)
+					m_free(udprecvmbuf6[--i]);
+				free(udprecvmbuf6);
+				return (NULL);
+			}
 #if !defined(_WIN32)
 			iov[i].iov_base = (caddr_t)udprecvmbuf6[i]->m_data;
 			iov[i].iov_len = iovlen;

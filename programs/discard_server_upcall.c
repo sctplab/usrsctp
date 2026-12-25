@@ -56,7 +56,7 @@
 static void
 handle_upcall(struct socket *sock, void *data, int flgs)
 {
-	char namebuf[INET6_ADDRSTRLEN];
+	char namebuf[INET6_ADDRSTRLEN] = {0};
 	const char *name;
 	uint16_t port;
 	char *buf;

@@ -50,6 +50,23 @@
 #include "user_atomic.h"
 #include "netinet/sctp_pcb.h"
 
+#if defined(SCTP_FUZZ_TRACE)
+#include <pthread.h>
+static unsigned long long sctp_fuzz_mbuf_sequence;
+#define SCTP_FUZZ_TRACE_MBUF(event, mbuf) \
+	do { \
+		if ((mbuf) != NULL) { \
+			fprintf(stderr, "SCTP_MBUF_LIFETIME seq=%llu tid=%llu event=%s mbuf=%p data=%p next=%p len=%d flags=0x%x\n", \
+			        (unsigned long long)__sync_add_and_fetch(&sctp_fuzz_mbuf_sequence, 1), \
+			        (unsigned long long)pthread_self(), event, (void *)(mbuf), \
+			        (void *)(mbuf)->m_data, (void *)(mbuf)->m_next, \
+			        (mbuf)->m_len, (unsigned int)(mbuf)->m_flags); \
+		} \
+	} while (0)
+#else
+#define SCTP_FUZZ_TRACE_MBUF(event, mbuf) ((void)0)
+#endif
+
 #define KIPC_MAX_LINKHDR        4       /* int: max length of link header (see sys/sysclt.h) */
 #define KIPC_MAX_PROTOHDR	5	/* int: max length of network header (see sys/sysclt.h)*/
 int max_linkhdr = KIPC_MAX_LINKHDR;
@@ -74,7 +91,9 @@ struct clust_args clust_mb_args;
  * Local prototypes.
  */
 static int	mb_ctor_mbuf(void *, void *, int);
+#if !defined(SCTP_SIMPLE_ALLOCATOR)
 static int      mb_ctor_clust(void *, void *, int);
+#endif
 static void	mb_dtor_mbuf(void *,  void *);
 static void	mb_dtor_clust(void *, void *);
 
@@ -144,6 +163,7 @@ m_get(int how, short type)
 #endif
 
 	}
+	SCTP_FUZZ_TRACE_MBUF("alloc", mret);
 	return mret;
 }
 
@@ -182,6 +202,7 @@ m_gethdr(int how, short type)
 		mbuf_constructor_dup(mret, M_PKTHDR, type);
 #endif
 	}
+	SCTP_FUZZ_TRACE_MBUF("alloc-header", mret);
 	return mret;
 }
 
@@ -192,6 +213,7 @@ m_free(struct mbuf *m)
 
 	struct mbuf *n = m->m_next;
 
+	SCTP_FUZZ_TRACE_MBUF("free", m);
 	if (m->m_flags & M_EXT)
 		mb_free_ext(m);
 	else if ((m->m_flags & M_NOFREE) == 0) {
@@ -205,14 +227,14 @@ m_free(struct mbuf *m)
 }
 
 
-static void
+static int
 clust_constructor_dup(caddr_t m_clust, struct mbuf* m)
 {
 	u_int *refcnt;
 	int type, size;
 
-	if (m == NULL) {
-		return;
+	if ((m == NULL) || (m_clust == NULL)) {
+		return (0);
 	}
 	/* Assigning cluster of MCLBYTES. TODO: Add jumbo frame functionality */
 	type = EXT_CLUSTER;
@@ -227,6 +249,9 @@ clust_constructor_dup(caddr_t m_clust, struct mbuf* m)
 		/*refcnt = (u_int *)umem_cache_alloc(zone_ext_refcnt, UMEM_DEFAULT);*/
 	}
 #endif
+	if (refcnt == NULL) {
+		return (0);
+	}
 	*refcnt = 1;
 	m->m_ext.ext_buf = (caddr_t)m_clust;
 	m->m_data = m->m_ext.ext_buf;
@@ -236,7 +261,7 @@ clust_constructor_dup(caddr_t m_clust, struct mbuf* m)
 	m->m_ext.ext_size = size;
 	m->m_ext.ext_type = type;
 	m->m_ext.ref_cnt = refcnt;
-	return;
+	return (1);
 }
 
 
@@ -245,20 +270,14 @@ void
 m_clget(struct mbuf *m, int how)
 {
 	caddr_t mclust_ret;
-#if defined(SCTP_SIMPLE_ALLOCATOR)
-	struct clust_args clust_mb_args_l;
-#endif
+	if (m == NULL) {
+		return;
+	}
 	if (m->m_flags & M_EXT) {
 		SCTPDBG(SCTP_DEBUG_USR, "%s: %p mbuf already has cluster\n", __func__, (void *)m);
 	}
 	m->m_ext.ext_buf = (char *)NULL;
-#if defined(SCTP_SIMPLE_ALLOCATOR)
-	clust_mb_args_l.parent_mbuf = m;
-#endif
 	mclust_ret = SCTP_ZONE_GET(zone_clust, char);
-#if defined(SCTP_SIMPLE_ALLOCATOR)
-	mb_ctor_clust(mclust_ret, &clust_mb_args_l, 0);
-#endif
 	/*mclust_ret = umem_cache_alloc(zone_clust, UMEM_DEFAULT);*/
 	/*
 	 On a cluster allocation failure, call umem_reap() and retry.
@@ -273,18 +292,16 @@ m_clget(struct mbuf *m, int how)
 		mclust_ret = SCTP_ZONE_GET(zone_clust, char);
 #endif
 		/*mclust_ret = umem_cache_alloc(zone_clust, UMEM_DEFAULT);*/
-		/* if (NULL == mclust_ret) { */
-		SCTPDBG(SCTP_DEBUG_USR, "Memory allocation failure in %s\n", __func__);
-		/* } */
+		if (mclust_ret == NULL) {
+			SCTPDBG(SCTP_DEBUG_USR, "Memory allocation failure in %s\n", __func__);
+			return;
+		}
 	}
 
-#if USING_MBUF_CONSTRUCTOR
-	if ((m->m_ext.ext_buf == NULL)) {
-		clust_constructor_dup(mclust_ret, m);
+	if (!clust_constructor_dup(mclust_ret, m)) {
+		SCTP_ZONE_FREE(zone_clust, mclust_ret);
+		return;
 	}
-#else
-	clust_constructor_dup(mclust_ret, m);
-#endif
 }
 
 struct mbuf *
@@ -312,7 +329,18 @@ m_getm2(struct mbuf *m, int len, int how, short type, int flags, int allonebuf)
 	while (len > 0) {
 		if ((!allonebuf && len >= MCLBYTES) || (len > (int)(((mbuf_threshold - 1) * MLEN) + MHLEN))) {
 			mb = m_gethdr(how, type);
+			if (mb == NULL) {
+				if (nm != NULL)
+					m_freem(nm);
+				return (NULL);
+			}
 			MCLGET(mb, how);
+			if ((mb->m_flags & M_EXT) == 0) {
+				m_free(mb);
+				if (nm != NULL)
+					m_freem(nm);
+				return (NULL);
+			}
 			size = MCLBYTES;
 			/* SCTP_BUF_LEN(mb) = MCLBYTES; */
 		} else if (flags & M_PKTHDR) {
@@ -372,7 +400,7 @@ m_getm2(struct mbuf *m, int len, int how, short type, int flags, int allonebuf)
  * Copy the contents of uio into a properly sized mbuf chain.
  */
 struct mbuf *
-m_uiotombuf(struct uio *uio, int how, int len, int align, int flags)
+m_uiotombuf(sctp_uio_t *uio, int how, int len, int align, int flags)
 {
 	struct mbuf *m, *mb;
 	int error, length;
@@ -384,9 +412,9 @@ m_uiotombuf(struct uio *uio, int how, int len, int align, int flags)
 	 * the total data supplied by the uio.
 	 */
 	if (len > 0)
-		total = min(uio->uio_resid, len);
+		total = min(uio->sctp_uio_resid, len);
 	else
-		total = uio->uio_resid;
+		total = uio->sctp_uio_resid;
 	/*
 	 * The smallest unit returned by m_getm2() is a single mbuf
 	 * with pkthdr.  We can't align past it.
@@ -629,6 +657,7 @@ mb_dtor_mbuf(void *mem, void *arg)
  * empty we allocate just the cluster without setting
  * the mbuf to it.  See mbuf.h.
  */
+#if !defined(SCTP_SIMPLE_ALLOCATOR)
 static int
 mb_ctor_clust(void *mem, void *arg, int flgs)
 {
@@ -665,6 +694,7 @@ mb_ctor_clust(void *mem, void *arg, int flgs)
 #endif
 	return (0);
 }
+#endif /* !SCTP_SIMPLE_ALLOCATOR */
 
 /* __Userspace__ */
 static void
@@ -900,19 +930,25 @@ m_dup1(struct mbuf *m, int off, int len, int wait)
 	else
 		copyhdr = 0;
 	if (len >= MINCLSIZE) {
-		if (copyhdr == 1) {
-			m_clget(n, wait); /* TODO: include code for copying the header */
-			m_dup_pkthdr(n, m, wait);
-		} else
-			m_clget(n, wait);
+		if (copyhdr == 1)
+			n = m_gethdr(wait, m->m_type);
+		else
+			n = m_get(wait, m->m_type);
+		if (n == NULL)
+			return (NULL);
+		m_clget(n, wait);
+		if ((n->m_flags & M_EXT) == 0) {
+			m_free(n);
+			return (NULL);
+		}
 	} else {
 		if (copyhdr == 1)
 			n = m_gethdr(wait, m->m_type);
 		else
 			n = m_get(wait, m->m_type);
 	}
-	if (!n)
-		return NULL; /* ENOBUFS */
+	if (n == NULL)
+		return (NULL); /* ENOBUFS */
 
 	if (copyhdr && !m_dup_pkthdr(n, m, wait)) {
 		m_free(n);
@@ -1180,7 +1216,7 @@ nospace:
 int
 m_tag_copy_chain(struct mbuf *to, struct mbuf *from, int how)
 {
-	struct m_tag *p, *t, *tprev = NULL;
+	struct m_tag *p = NULL, *t, *tprev = NULL;
 
 	KASSERT(to && from, ("m_tag_copy_chain: null argument, to %p from %p", (void *)to, (void *)from));
 	m_tag_delete_chain(to, NULL);
@@ -1243,6 +1279,7 @@ m_tag_alloc(uint32_t cookie, int type, int len, int wait)
 	t = malloc(len + sizeof(struct m_tag));
 	if (t == NULL)
 		return NULL;
+	memset(t, 0, sizeof(*t));
 	m_tag_setup(t, cookie, type, len);
 	t->m_tag_free = m_tag_free_default;
 	return t;

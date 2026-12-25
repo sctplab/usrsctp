@@ -26,3 +26,8 @@ programs = {
     'tsctp': files('tsctp.c'),
 }
 
+if get_option('sctp_inet')
+    programs += {'test_getaddrs': files('test_getaddrs.c')}
+endif
+
+

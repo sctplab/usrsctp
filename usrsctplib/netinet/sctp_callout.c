@@ -38,6 +38,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <time.h>
 #endif
 #if defined(__native_client__)
 #include <sys/select.h>
@@ -55,6 +56,17 @@
 #include <netinet/sctp_pcb.h>
 #endif
 #include <netinet/sctputil.h>
+
+#if defined(SCTP_TIMER_TRACE) && defined(__Userspace__)
+#define SCTP_CALLOUT_TRACE(event, c, next) \
+	fprintf(stderr, "SCTP_CALLOUT event=%s tid=%llu callout=%p queue=%p head=%p next=%p arg=%p flags=0x%x time=%u\n", \
+	        event, (unsigned long long)pthread_self(), (void *)(c), \
+	        (void *)&SCTP_BASE_INFO(callqueue), \
+	        (void *)TAILQ_FIRST(&SCTP_BASE_INFO(callqueue)), (void *)(next), \
+	        (c)->c_arg, (c)->c_flags, (c)->c_time)
+#else
+#define SCTP_CALLOUT_TRACE(event, c, next) ((void)0)
+#endif
 
 /*
  * Callout/Timer routines for OS that doesn't have them
@@ -87,6 +99,24 @@ sctp_os_timer_init(sctp_os_timer_t *c)
 	memset(c, 0, sizeof(*c));
 }
 
+/*
+ * The caller must hold SCTP_TIMERQ_LOCK(). This variant is used by
+ * sctp_timer_start() to make its pending check and queue insertion atomic.
+ */
+void
+sctp_os_timer_start_locked(sctp_os_timer_t *c, uint32_t to_ticks,
+                           void (*ftn) (void *), void *arg)
+{
+	if (to_ticks == 0)
+		to_ticks = 1;
+	c->c_arg = arg;
+	c->c_flags = (SCTP_CALLOUT_ACTIVE | SCTP_CALLOUT_PENDING);
+	c->c_func = ftn;
+	c->c_time = ticks + to_ticks;
+	TAILQ_INSERT_TAIL(&SCTP_BASE_INFO(callqueue), c, tqe);
+	SCTP_CALLOUT_TRACE("start-inserted", c, TAILQ_NEXT(c, tqe));
+}
+
 int
 sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
                     void *arg)
@@ -101,6 +131,7 @@ sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
 	/* check to see if we're rescheduling a timer */
 	if (c->c_flags & SCTP_CALLOUT_PENDING) {
 		ret = 1;
+		SCTP_CALLOUT_TRACE("reschedule-remove", c, TAILQ_NEXT(c, tqe));
 		if (c == sctp_os_timer_next) {
 			sctp_os_timer_next = TAILQ_NEXT(c, tqe);
 		}
@@ -112,19 +143,7 @@ sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
 		 * below and we still hold the lock.
 		 */
 	}
-
-	/*
-	 * We could unlock/splx here and lock/spl at the TAILQ_INSERT_TAIL,
-	 * but there's no point since doing this setup doesn't take much time.
-	 */
-	if (to_ticks == 0)
-		to_ticks = 1;
-
-	c->c_arg = arg;
-	c->c_flags = (SCTP_CALLOUT_ACTIVE | SCTP_CALLOUT_PENDING);
-	c->c_func = ftn;
-	c->c_time = ticks + to_ticks;
-	TAILQ_INSERT_TAIL(&SCTP_BASE_INFO(callqueue), c, tqe);
+	sctp_os_timer_start_locked(c, to_ticks, ftn, arg);
 	SCTP_TIMERQ_UNLOCK();
 	return (ret);
 }
@@ -137,11 +156,13 @@ sctp_os_timer_stop(sctp_os_timer_t *c)
 	 * Don't attempt to delete a callout that's not on the queue.
 	 */
 	if ((c->c_flags & SCTP_CALLOUT_PENDING) == 0) {
+		SCTP_CALLOUT_TRACE("stop-not-pending", c, NULL);
 		c->c_flags &= ~SCTP_CALLOUT_ACTIVE;
 		SCTP_TIMERQ_UNLOCK();
 		return (0);
 	}
 	c->c_flags &= ~(SCTP_CALLOUT_ACTIVE | SCTP_CALLOUT_PENDING);
+	SCTP_CALLOUT_TRACE("stop-remove", c, TAILQ_NEXT(c, tqe));
 	if (c == sctp_os_timer_next) {
 		sctp_os_timer_next = TAILQ_NEXT(c, tqe);
 	}
@@ -164,13 +185,18 @@ sctp_handle_tick(uint32_t elapsed_ticks)
 	while (c) {
 		if (SCTP_UINT32_GE(ticks, c->c_time)) {
 			sctp_os_timer_next = TAILQ_NEXT(c, tqe);
+			SCTP_CALLOUT_TRACE("fire-remove", c, sctp_os_timer_next);
 			TAILQ_REMOVE(&SCTP_BASE_INFO(callqueue), c, tqe);
 			c_func = c->c_func;
 			c_arg = c->c_arg;
 			c->c_flags &= ~SCTP_CALLOUT_PENDING;
+			SCTP_CALLOUT_TRACE("fire", c, sctp_os_timer_next);
 			SCTP_TIMERQ_UNLOCK();
 			c_func(c_arg);
 			SCTP_TIMERQ_LOCK();
+			#if defined(SCTP_TIMER_TRACE) && defined(__Userspace__)
+			fprintf(stderr, "SCTP_CALLOUT event=callback-return tid=%llu callout=%p next=%p\n", (unsigned long long)pthread_self(), (void *)c, (void *)sctp_os_timer_next);
+#endif
 			c = sctp_os_timer_next;
 		} else {
 			c = TAILQ_NEXT(c, tqe);
@@ -178,6 +204,9 @@ sctp_handle_tick(uint32_t elapsed_ticks)
 	}
 	sctp_os_timer_next = NULL;
 	SCTP_TIMERQ_UNLOCK();
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 }
 
 #if defined(__APPLE__) && !defined(__Userspace__)
@@ -192,10 +221,34 @@ sctp_timeout(void *arg SCTP_UNUSED)
 #if defined(__Userspace__)
 #define TIMEOUT_INTERVAL 10
 
+/*
+ * Milliseconds from a monotonic clock, truncated to 32 bits. The value wraps
+ * every 49.7 days: GetTickCount() is a 32-bit count on Windows, and the
+ * clock_gettime() reading is truncated elsewhere. That is safe because callers
+ * only use the unsigned difference of two readings, which is the correct
+ * elapsed time across a wrap as long as the readings are less than 49.7 days
+ * apart.
+ */
+static uint32_t
+sctp_monotonic_msecs(void)
+{
+#if defined(_WIN32)
+	return ((uint32_t)GetTickCount());
+#else
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return ((uint32_t)now.tv_sec * 1000 + (uint32_t)(now.tv_nsec / 1000000));
+#endif
+}
+
 void *
 user_sctp_timer_iterate(void *arg)
 {
+	uint32_t last, now, elapsed;
+
 	sctp_userspace_set_threadname("SCTP timer");
+	last = sctp_monotonic_msecs();
 	for (;;) {
 #if defined(_WIN32)
 		Sleep(TIMEOUT_INTERVAL);
@@ -211,7 +264,20 @@ user_sctp_timer_iterate(void *arg)
 		if (atomic_cmpset_int(&SCTP_BASE_VAR(timer_thread_should_exit), 1, 1)) {
 			break;
 		}
-		sctp_handle_tick(sctp_msecs_to_ticks(TIMEOUT_INTERVAL));
+		/*
+		 * The sleep can last much longer than TIMEOUT_INTERVAL on a loaded
+		 * system, so advance the timers by the time that actually elapsed.
+		 * Cap the step at the largest RTO: every retransmission timer still
+		 * fires once after a long stall, such as a suspended system, and the
+		 * step stays far below the range of the tick comparisons.
+		 */
+		now = sctp_monotonic_msecs();
+		elapsed = now - last;
+		last = now;
+		if (elapsed > SCTP_RTO_UPPER_BOUND) {
+			elapsed = SCTP_RTO_UPPER_BOUND;
+		}
+		sctp_handle_tick(sctp_msecs_to_ticks(elapsed));
 	}
 	return (NULL);
 }
