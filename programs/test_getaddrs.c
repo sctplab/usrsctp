@@ -69,7 +69,8 @@ main(void)
 #endif
 	addr.sin_family = AF_INET;
 	addr.sin_port = htons(0);
-	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	/* A wildcard bind does not require a configured local interface address. */
+	addr.sin_addr.s_addr = htonl(INADDR_ANY);
 	if (usrsctp_bind(so, (struct sockaddr *)&addr, sizeof(struct sockaddr_in)) < 0) {
 		perror("usrsctp_bind");
 		usrsctp_close(so);
