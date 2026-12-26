@@ -3916,6 +3916,7 @@ sctp_express_handle_sack(struct sctp_tcb *stcb, uint32_t cumack,
 	struct sctp_tmit_chunk *tp1, *tp2;
 	uint32_t old_rwnd;
 	int win_probe_recovery = 0;
+	int cumack_advanced = 0;
 	int win_probe_recovered = 0;
 	int j, done_once = 0;
 	int rto_ok = 1;
@@ -4224,6 +4225,7 @@ sctp_express_handle_sack(struct sctp_tcb *stcb, uint32_t cumack,
 		}
 		asoc->cc_functions.sctp_cwnd_update_after_sack(stcb, asoc, 1, 0, 0);
 	}
+	cumack_advanced = (asoc->last_acked_seq != cumack);
 	asoc->last_acked_seq = cumack;
 
 	if (TAILQ_EMPTY(&asoc->sent_queue)) {
@@ -4267,6 +4269,18 @@ again:
 		}
 		if (net->flight_size) {
 			j++;
+			if (cumack_advanced) {
+				/*
+				 * RFC 9260, section 6.3.2, rule R3: when the
+				 * earliest outstanding TSN is acknowledged,
+				 * the timer restarts with the current RTO. A
+				 * running timer has to be stopped first, since
+				 * sctp_timer_start() leaves it unchanged.
+				 */
+				sctp_timer_stop(SCTP_TIMER_TYPE_SEND, stcb->sctp_ep,
+				                stcb, net,
+				                SCTP_FROM_SCTP_INDATA + SCTP_LOC_38);
+			}
 			sctp_timer_start(SCTP_TIMER_TYPE_SEND, stcb->sctp_ep, stcb, net);
 			if (net->window_probe) {
 				net->window_probe = 0;
