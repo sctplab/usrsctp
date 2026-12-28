@@ -346,7 +346,9 @@ sctp_init_ifns_for_vrf(int vrfid)
 	}
 	/* Enumerate through each returned adapter and save its information */
 	for (pAdapt = pAdapterAddrs; pAdapt; pAdapt = pAdapt->Next) {
-		if (pAdapt->IfType == IF_TYPE_IEEE80211 || pAdapt->IfType == IF_TYPE_ETHERNET_CSMACD) {
+		if (pAdapt->IfType == IF_TYPE_IEEE80211 ||
+		    pAdapt->IfType == IF_TYPE_ETHERNET_CSMACD ||
+		    pAdapt->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
 			for (pUnicast = pAdapt->FirstUnicastAddress; pUnicast; pUnicast = pUnicast->Next) {
 				if (IN4_ISLINKLOCAL_ADDRESS(&(((struct sockaddr_in *)(pUnicast->Address.lpSockaddr))->sin_addr))) {
 					continue;
@@ -391,7 +393,9 @@ sctp_init_ifns_for_vrf(int vrfid)
 	}
 	/* Enumerate through each returned adapter and save its information */
 	for (pAdapt = pAdapterAddrs; pAdapt; pAdapt = pAdapt->Next) {
-		if (pAdapt->IfType == IF_TYPE_IEEE80211 || pAdapt->IfType == IF_TYPE_ETHERNET_CSMACD) {
+		if (pAdapt->IfType == IF_TYPE_IEEE80211 ||
+		    pAdapt->IfType == IF_TYPE_ETHERNET_CSMACD ||
+		    pAdapt->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
 			for (pUnicast = pAdapt->FirstUnicastAddress; pUnicast; pUnicast = pUnicast->Next) {
 				sctp_ifa = sctp_add_addr_to_vrf(0,
 				                                NULL,

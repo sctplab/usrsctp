@@ -167,6 +167,14 @@ if (NOT WIN32 OR MINGW)
 endif ()
 
 
+# Local integration helpers use process creation and are not runnable on Switch.
+if (NOT SCTP_SWITCH)
+	list(APPEND check_programs
+		test_integration_server.c
+		test_integration_runner.c
+	)
+endif ()
+
 foreach (source_file ${check_programs})
 	get_filename_component(source_file_we ${source_file} NAME_WE)
 	add_executable(
@@ -315,6 +323,19 @@ endif ()
 if (NOT sctp_inet)
     list(REMOVE_ITEM check_programs test_getaddrs.c)
 endif ()
+
+# Reproduce the historical SCTP client/server paths locally on loopback.
+if (sctp_inet AND sctp_inet6 AND NOT SCTP_SWITCH)
+	sctp_add_test(NAME test_integration_clients
+		COMMAND test_integration_runner
+			$<TARGET_FILE:test_integration_server>
+			$<TARGET_FILE:st_client>
+			$<TARGET_FILE:http_client>
+			$<TARGET_FILE:http_client_upcall>)
+	set_tests_properties(test_integration_clients
+		PROPERTIES LABELS "integration" TIMEOUT 1200)
+endif ()
+
 
 if (SCTP_SWITCH)
 	include(CMakeLists-devkitPro.cmake)

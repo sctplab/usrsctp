@@ -32,6 +32,17 @@
  *
  */
 
+#if defined(SCTP_INTEGRATION_TRACE)
+#include <stdio.h>
+#define SCTP_INTEGRATION_LOG(...) do { \
+	fprintf(stderr, "INTEGRATION TRACE: "); \
+	fprintf(stderr, __VA_ARGS__); \
+	fputc('\n', stderr); \
+	fflush(stderr); \
+} while (0)
+#else
+#define SCTP_INTEGRATION_LOG(...) do { } while (0)
+#endif
 #if defined(SCTP_SHUTDOWN_TRACE)
 #include <stdio.h>
 #endif
@@ -3237,8 +3248,13 @@ sctp_userspace_ip_output(int *result, struct mbuf *o_pak,
 		}
 	}
 	if ((use_udp_tunneling) && (SCTP_BASE_VAR(userspace_udpsctp) != -1)) {
-		if (sendmsg(SCTP_BASE_VAR(userspace_udpsctp), &msg_hdr, MSG_DONTWAIT) < 0) {
-			*result = errno;
+		{
+			ssize_t sent = sendmsg(SCTP_BASE_VAR(userspace_udpsctp), &msg_hdr, MSG_DONTWAIT);
+			if (sent < 0)
+				*result = errno;
+			SCTP_INTEGRATION_LOG("IPv4 UDP send fd=%d destination=%s:%u iovecs=%d bytes=%ld result=%d",
+			                     SCTP_BASE_VAR(userspace_udpsctp), inet_ntoa(dst.sin_addr),
+			                     (unsigned int)ntohs(dst.sin_port), iovcnt, (long)sent, *result);
 		}
 	}
 #else
@@ -3378,8 +3394,16 @@ void sctp_userspace_ip6_output(int *result, struct mbuf *o_pak,
 		}
 	}
 	if ((use_udp_tunneling) && (SCTP_BASE_VAR(userspace_udpsctp6) != -1)) {
-		if (sendmsg(SCTP_BASE_VAR(userspace_udpsctp6), &msg_hdr, MSG_DONTWAIT) < 0) {
-			*result = errno;
+		{
+			ssize_t sent = sendmsg(SCTP_BASE_VAR(userspace_udpsctp6), &msg_hdr, MSG_DONTWAIT);
+			char destination[INET6_ADDRSTRLEN];
+			if (sent < 0)
+				*result = errno;
+			if (inet_ntop(AF_INET6, &dst.sin6_addr, destination, sizeof(destination)) == NULL)
+				strcpy(destination, "<unknown>");
+			SCTP_INTEGRATION_LOG("IPv6 UDP send fd=%d destination=[%s]:%u iovecs=%d bytes=%ld result=%d",
+			                     SCTP_BASE_VAR(userspace_udpsctp6), destination,
+			                     (unsigned int)ntohs(dst.sin6_port), iovcnt, (long)sent, *result);
 		}
 	}
 #else

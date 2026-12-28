@@ -4028,6 +4028,19 @@ sctp_get_ect(struct sctp_tcb *stcb)
 
 #if defined(INET) || defined(INET6)
 static void
+sctp_free_temp_route(sctp_route_t *ro)
+{
+#if defined(__FreeBSD__) && !defined(__Userspace__)
+	RO_NHFREE(ro);
+#else
+	if (ro->ro_rt != NULL) {
+		RTFREE(ro->ro_rt);
+		ro->ro_rt = NULL;
+	}
+#endif
+}
+
+static void
 sctp_handle_no_route(struct sctp_tcb *stcb,
                      struct sctp_nets *net,
                      int so_locked)
@@ -4303,6 +4316,9 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 				                                      out_of_asoc_ok,
 				                                      vrf_id);
 				if (_lsrc == NULL) {
+					if (net == NULL) {
+						sctp_free_temp_route(ro);
+					}
 					sctp_handle_no_route(stcb, net, so_locked);
 					SCTP_LTRACE_ERR_RET_PKT(m, inp, stcb, NULL, SCTP_FROM_SCTP_OUTPUT, EHOSTUNREACH);
 					sctp_m_freem(m);
@@ -4317,6 +4333,9 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 		}
 		if (port) {
 			if (htons(SCTP_BASE_SYSCTL(sctp_udp_tunneling_port)) == 0) {
+				if (net == NULL) {
+					sctp_free_temp_route(ro);
+				}
 				sctp_handle_no_route(stcb, net, so_locked);
 				SCTP_LTRACE_ERR_RET_PKT(m, inp, stcb, NULL, SCTP_FROM_SCTP_OUTPUT, EHOSTUNREACH);
 				sctp_m_freem(m);
@@ -4387,6 +4406,9 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 #endif
 
 		if (SCTP_GET_HEADER_FOR_OUTPUT(o_pak)) {
+			if (net == NULL) {
+				sctp_free_temp_route(ro);
+			}
 			/* failed to prepend data, give up */
 			SCTP_LTRACE_ERR_RET_PKT(m, inp, stcb, NULL, SCTP_FROM_SCTP_OUTPUT, ENOMEM);
 			sctp_m_freem(m);
@@ -4750,6 +4772,9 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 				                                      out_of_asoc_ok,
 				                                      vrf_id);
 				if (_lsrc == NULL) {
+					if (net == NULL) {
+						sctp_free_temp_route(ro);
+					}
 					sctp_handle_no_route(stcb, net, so_locked);
 					SCTP_LTRACE_ERR_RET_PKT(m, inp, stcb, NULL, SCTP_FROM_SCTP_OUTPUT, EHOSTUNREACH);
 					sctp_m_freem(m);
@@ -4804,6 +4829,9 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 		if ((error = in6_recoverscope(&lsa6_storage, &lsa6->sin6_addr,
 		    NULL)) != 0) {
 #endif				/* SCTP_KAME */
+			if (net == NULL) {
+				sctp_free_temp_route(ro);
+			}
 			SCTPDBG(SCTP_DEBUG_OUTPUT3, "recover scope fails error %d\n", error);
 			sctp_m_freem(m);
 			return (error);
@@ -4818,6 +4846,9 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 
 		if (port) {
 			if (htons(SCTP_BASE_SYSCTL(sctp_udp_tunneling_port)) == 0) {
+				if (net == NULL) {
+					sctp_free_temp_route(ro);
+				}
 				sctp_handle_no_route(stcb, net, so_locked);
 				SCTP_LTRACE_ERR_RET_PKT(m, inp, stcb, NULL, SCTP_FROM_SCTP_OUTPUT, EHOSTUNREACH);
 				sctp_m_freem(m);
@@ -4866,6 +4897,9 @@ sctp_lowlevel_chunk_output(struct sctp_inpcb *inp,
 		}
 
 		if (SCTP_GET_HEADER_FOR_OUTPUT(o_pak)) {
+			if (net == NULL) {
+				sctp_free_temp_route(ro);
+			}
 			/* failed to prepend data, give up */
 			sctp_m_freem(m);
 			SCTP_LTRACE_ERR_RET(inp, stcb, NULL, SCTP_FROM_SCTP_OUTPUT, ENOMEM);
