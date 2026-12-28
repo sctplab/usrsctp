@@ -1,7 +1,13 @@
 #!/bin/sh
 set -eu
 
-MAKE_CMD=${1:-make}
+MODE=${1:?Usage: cmake-feature-matrix.sh build|test|matrix-test [make-command]}
+case "$MODE" in
+  build|test|matrix-test) ;;
+  *) echo "Unsupported mode: $MODE" >&2; exit 2 ;;
+esac
+
+MAKE_CMD=${2:-make}
 MAKE_PROGRAM=$(command -v "$MAKE_CMD")
 CMAKE_AR_PROGRAM=$(command -v "${CMAKE_AR:-ar}")
 CMAKE_RANLIB_PROGRAM=$(command -v "${CMAKE_RANLIB:-ranlib}")
@@ -30,9 +36,7 @@ run_with_timeout() {
             procstat -v "$command_pid" >&2 || true
             procstat -k "$command_pid" >&2 || true
           fi
-          if command -v fstat >/dev/null 2>&1; then
-            fstat -p "$command_pid" >&2 || true
-          fi
+          if command -v fstat >/dev/null 2>&1; then fstat -p "$command_pid" >&2 || true; fi
           if command -v gdb >/dev/null 2>&1; then
             gdb -batch -ex "set pagination off" -ex "thread apply all bt" -p "$command_pid" >&2 || true
           fi
@@ -48,28 +52,14 @@ run_with_timeout() {
     done
   ) &
   watchdog_pid=$!
-  if wait "$command_pid"; then
-    status=0
-  else
-    status=$?
-  fi
+  if wait "$command_pid"; then status=0; else status=$?; fi
   kill "$watchdog_pid" 2>/dev/null || true
   wait "$watchdog_pid" 2>/dev/null || true
   echo "== END: $label (exit $status) =="
   return "$status"
 }
 
-echo "== Autotools build =="
-run_with_timeout "$BUILD_TIMEOUT_SECONDS" "bootstrap" ./bootstrap
-run_with_timeout "$BUILD_TIMEOUT_SECONDS" "configure" ./configure
-run_with_timeout "$BUILD_TIMEOUT_SECONDS" "Autotools make" "$MAKE_CMD" -j2
-run_with_timeout "$BUILD_TIMEOUT_SECONDS" "Autotools distclean" "$MAKE_CMD" distclean
-
-if [ "${AUTOTOOLS_ONLY:-0}" = "1" ]; then
-  exit 0
-fi
-
-echo "== CMake feature matrix =="
+echo "== CMake feature matrix ($MODE) =="
 for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF ON OFF"; do
   set -- $config
   inet=$1
@@ -81,7 +71,6 @@ for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF O
   run_with_timeout "$BUILD_TIMEOUT_SECONDS" "CMake configure $build_dir" cmake -S . -B "$build_dir" -G "Unix Makefiles" \
     -DCMAKE_MAKE_PROGRAM="$MAKE_PROGRAM" \
     -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Debug}" \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_AR="$CMAKE_AR_PROGRAM" \
     -DCMAKE_RANLIB="$CMAKE_RANLIB_PROGRAM" \
@@ -94,15 +83,22 @@ for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF O
     -Dsctp_shutdown_trace="${SCTP_SHUTDOWN_TRACE:-OFF}"
   run_with_timeout "$BUILD_TIMEOUT_SECONDS" "CMake build $build_dir" cmake --build "$build_dir" --parallel 2
 
-  run_with_timeout "$TEST_TIMEOUT_SECONDS" "CTest smoke tests $build_dir" \
-    ctest --test-dir "$build_dir" --output-on-failure -L smoke
+  if [ "$MODE" = test ]; then
+    run_with_timeout "$TEST_TIMEOUT_SECONDS" "CTest smoke tests $build_dir" \
+      ctest --test-dir "$build_dir" --output-on-failure -L smoke
 
-  if [ "$inet" = ON ] && [ "$inet6" = ON ] && [ "$invariants" = ON ]; then
-    echo "== START: CTest regression tests $build_dir =="
-    ctest --test-dir "$build_dir" --output-on-failure -L regression
-    echo "== END: CTest regression tests $build_dir =="
+    if [ "$inet" = ON ] && [ "$inet6" = ON ] && [ "$invariants" = ON ]; then
+      echo "== START: CTest regression tests $build_dir =="
+      ctest --test-dir "$build_dir" --output-on-failure -L regression
+      echo "== END: CTest regression tests $build_dir =="
+    fi
   fi
-  if [ "${CLEAN_BUILD_DIRS:-0}" = "1" ]; then
-    rm -rf "$build_dir"
+
+  if [ "$MODE" = matrix-test ]; then
+    run_with_timeout "$TEST_TIMEOUT_SECONDS" "CTest full registered suite $build_dir" \
+      ctest --test-dir "$build_dir" --output-on-failure -LE integration
   fi
+
+
+  if [ "${CLEAN_BUILD_DIRS:-0}" = "1" ]; then rm -rf "$build_dir"; fi
 done

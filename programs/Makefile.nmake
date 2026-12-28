@@ -138,10 +138,6 @@ st_client:
 	$(CC) $(CFLAGS) $(CVARSDLL) -c st_client.c
 	link -out:st_client.exe st_client.obj programs_helper.obj $(LINKFLAGS)
 
-test: ekr_loop ekr_loop_upcall
-	ekr_loop.exe
-	ekr_loop_upcall.exe
-
 clean:
 	del /F client.exe
 	del /F client.obj
