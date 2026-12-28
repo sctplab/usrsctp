@@ -98,6 +98,10 @@ typedef struct sctp_authinformation {
  * Macros
  */
 #define sctp_auth_is_required_chunk(chunk, list) ((list == NULL) ? (0) : (list->chunks[chunk] != 0))
+/* DATA and I-DATA carry the same user data; requiring AUTH for either
+ * one must protect both, otherwise unauthenticated I-DATA is delivered
+ * when only I-DATA is listed in SCTP_AUTH_CHUNK. */
+#define sctp_auth_is_required_data_chunk(list) (sctp_auth_is_required_chunk(SCTP_DATA, list) || sctp_auth_is_required_chunk(SCTP_IDATA, list))
 
 /*
  * function prototypes

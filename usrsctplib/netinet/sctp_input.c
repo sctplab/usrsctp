@@ -5994,7 +5994,7 @@ cksum_validated:
 		 * chunks
 		 */
 		if ((stcb != NULL) &&
-		    sctp_auth_is_required_chunk(SCTP_DATA, stcb->asoc.local_auth_chunks)) {
+		    sctp_auth_is_required_data_chunk(stcb->asoc.local_auth_chunks)) {
 			/* "silently" ignore */
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 			SCTP_PROBE5(receive, NULL, stcb, m, stcb, sh);
@@ -6064,7 +6064,7 @@ cksum_validated:
 	 */
 	if ((length > offset) &&
 	    (stcb != NULL) &&
-	    sctp_auth_is_required_chunk(SCTP_DATA, stcb->asoc.local_auth_chunks) &&
+	    sctp_auth_is_required_data_chunk(stcb->asoc.local_auth_chunks) &&
 	    !stcb->asoc.authenticated) {
 		/* "silently" ignore */
 		SCTP_STAT_INCR(sctps_recvauthmissing);

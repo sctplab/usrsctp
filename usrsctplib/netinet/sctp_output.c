@@ -7056,7 +7056,7 @@ sctp_msg_append(struct sctp_tcb *stcb,
 	} else {
 		sp->auth_keyid = stcb->asoc.authinfo.active_keyid;
 	}
-	if (sctp_auth_is_required_chunk(SCTP_DATA, stcb->asoc.peer_auth_chunks)) {
+	if (sctp_auth_is_required_data_chunk(stcb->asoc.peer_auth_chunks)) {
 		sctp_auth_key_acquire(stcb, sp->auth_keyid);
 		sp->holds_key_ref = 1;
 	}
@@ -9197,8 +9197,7 @@ again_one_more_time:
 		 * bundled, this adjustment won't matter anyways since the
 		 * packet will be going out...
 		 */
-		data_auth_reqd = sctp_auth_is_required_chunk(SCTP_DATA,
-							     stcb->asoc.peer_auth_chunks);
+		data_auth_reqd = sctp_auth_is_required_data_chunk(stcb->asoc.peer_auth_chunks);
 		if (data_auth_reqd && (auth == NULL)) {
 			mtu -= sctp_get_auth_chunk_len(stcb->asoc.peer_hmac_id);
 		}
@@ -10215,7 +10214,7 @@ sctp_chunk_retransmission(struct sctp_inpcb *inp,
 #ifdef SCTP_AUDITING_ENABLED
 	sctp_auditing(20, inp, stcb, NULL);
 #endif
-	data_auth_reqd = sctp_auth_is_required_chunk(SCTP_DATA, stcb->asoc.peer_auth_chunks);
+	data_auth_reqd = sctp_auth_is_required_data_chunk(stcb->asoc.peer_auth_chunks);
 	TAILQ_FOREACH(chk, &asoc->sent_queue, sctp_next) {
 		if (chk->sent != SCTP_DATAGRAM_RESEND) {
 			/* No, not sent to this net or not ready for rtx */
@@ -13418,7 +13417,7 @@ sctp_copy_it_in(struct sctp_tcb *stcb,
 	} else {
 		sp->auth_keyid = stcb->asoc.authinfo.active_keyid;
 	}
-	if (sctp_auth_is_required_chunk(SCTP_DATA, stcb->asoc.peer_auth_chunks)) {
+	if (sctp_auth_is_required_data_chunk(stcb->asoc.peer_auth_chunks)) {
 		sctp_auth_key_acquire(stcb, sp->auth_keyid);
 		sp->holds_key_ref = 1;
 	}
@@ -14943,7 +14942,11 @@ sctp_add_auth_chunk(struct mbuf *m, struct mbuf **m_end,
 		return (m);
 	}
 	/* does the requested chunk require auth? */
-	if (!sctp_auth_is_required_chunk(chunk, stcb->asoc.peer_auth_chunks)) {
+	if ((chunk == SCTP_DATA) || (chunk == SCTP_IDATA)) {
+		if (!sctp_auth_is_required_data_chunk(stcb->asoc.peer_auth_chunks)) {
+			return (m);
+		}
+	} else if (!sctp_auth_is_required_chunk(chunk, stcb->asoc.peer_auth_chunks)) {
 		return (m);
 	}
 	m_auth = sctp_get_mbuf_for_msg(sizeof(*auth), 0, M_NOWAIT, 1, MT_HEADER);
