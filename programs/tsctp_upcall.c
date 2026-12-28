@@ -263,6 +263,7 @@ handle_upcall(struct socket *upcall_socket, void *upcall_data, int upcall_flags)
 			} else {
 				if (par_very_verbose) {
 					if (infotype == SCTP_RECVV_RCVINFO) {
+						// cppcheck-suppress invalidPrintfArgType_sint ; MinGW win32 ssize_t is the signed size_t counterpart (int).
 						printf("Message received - %zd bytes - %s - sid %u - tsn %u %s\n",
 							n,
 							(rcvinfo->rcv_flags & SCTP_UNORDERED) ? "unordered" : "ordered",
@@ -272,6 +273,7 @@ handle_upcall(struct socket *upcall_socket, void *upcall_data, int upcall_flags)
 						);
 
 					} else {
+						// cppcheck-suppress invalidPrintfArgType_sint ; MinGW win32 ssize_t is the signed size_t counterpart (int).
 						printf("Message received - %zd bytes %s\n", n, (recv_flags & MSG_EOR) ? "- EOR" : "");
 					}
 				}

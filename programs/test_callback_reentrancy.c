@@ -180,6 +180,11 @@ receive_callback(struct socket *sock, union sctp_sockstore addr, void *data,
 			callback_error = 1;
 		}
 	}
+	if ((length > 0) && (data == NULL)) {
+		callback_error = 1;
+		callbacks++;
+		return (1);
+	}
 	if (received + length > MESSAGE_SIZE) {
 		callback_error = 1;
 	} else {

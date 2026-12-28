@@ -79,7 +79,7 @@ main(void)
 
 	/* Local addresses exist: pointer is set and must be freeable. */
 	addrs = NULL;
-	if ((n = usrsctp_getladdrs(so, 0, &addrs)) < 0) {
+	if (usrsctp_getladdrs(so, 0, &addrs) < 0) {
 		perror("usrsctp_getladdrs");
 		result = 1;
 	} else {

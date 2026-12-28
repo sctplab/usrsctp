@@ -398,6 +398,7 @@ main(void)
 	int nodelay = 1, round, rc;
 	unsigned long finish_ms;
 
+	// cppcheck-suppress invalidFunctionArg ; MinGW defines _IONBF as 4, a valid CRT mode.
 	setvbuf(stdout, NULL, _IONBF, 0);
 	endpoint_a.peer = &endpoint_b;
 	endpoint_b.peer = &endpoint_a;

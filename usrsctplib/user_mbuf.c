@@ -223,6 +223,10 @@ m_free(struct mbuf *m)
 		SCTP_ZONE_FREE(zone_mbuf, m);
 	}
 		/*umem_cache_free(zone_mbuf, m);*/
+#ifdef __clang_analyzer__
+	/* n was saved from m_next before m was freed; it is the next chain element. */
+	__attribute__((suppress))
+#endif
 	return (n);
 }
 

@@ -8194,11 +8194,6 @@ one_more_time:
 		               (uint32_t)((chk->rec.data.sid << 16) | (0x0000ffff & chk->rec.data.mid)),
 		               chk->rec.data.tsn);
 	}
-	if (stcb->asoc.idata_supported == 0) {
-		dchkh = mtod(chk->data, struct sctp_data_chunk *);
-	} else {
-		ndchkh = mtod(chk->data, struct sctp_idata_chunk *);
-	}
 	/*
 	 * Put the rest of the things in place now. Size was done
 	 * earlier in previous loop prior to padding.
@@ -8221,6 +8216,7 @@ one_more_time:
 	asoc->tsn_out_at++;
 #endif
 	if (stcb->asoc.idata_supported == 0) {
+		dchkh = mtod(chk->data, struct sctp_data_chunk *);
 		dchkh->ch.chunk_type = SCTP_DATA;
 		dchkh->ch.chunk_flags = chk->rec.data.rcv_flags;
 		dchkh->dp.tsn = htonl(chk->rec.data.tsn);
@@ -8229,6 +8225,7 @@ one_more_time:
 		dchkh->dp.ppid = chk->rec.data.ppid;
 		dchkh->ch.chunk_length = htons(chk->send_size);
 	} else {
+		ndchkh = mtod(chk->data, struct sctp_idata_chunk *);
 		ndchkh->ch.chunk_type = SCTP_IDATA;
 		ndchkh->ch.chunk_flags = chk->rec.data.rcv_flags;
 		ndchkh->dp.tsn = htonl(chk->rec.data.tsn);

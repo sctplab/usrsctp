@@ -5036,7 +5036,7 @@ sctp_process_control(struct mbuf *m, int iphlen, int *offset, int length,
 			}
 			sctp_handle_init(m, iphlen, *offset, src, dst, sh,
 			                 (struct sctp_init_chunk *)ch, inp,
-			                 stcb, *netp,
+			                 stcb, (netp != NULL) ? *netp : NULL,
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 			                 mflowtype, mflowid,
 #endif
@@ -5477,7 +5477,8 @@ sctp_process_control(struct mbuf *m, int iphlen, int *offset, int length,
 			if (chk_length != sizeof(struct sctp_cwr_chunk)) {
 				break;
 			}
-			sctp_handle_ecn_cwr((struct sctp_cwr_chunk *)ch, stcb, *netp);
+			sctp_handle_ecn_cwr((struct sctp_cwr_chunk *)ch, stcb,
+			                    (netp != NULL) ? *netp : NULL);
 			break;
 		case SCTP_SHUTDOWN_COMPLETE:
 			SCTPDBG(SCTP_DEBUG_INPUT3, "SCTP_SHUTDOWN_COMPLETE, stcb %p\n", (void *)stcb);
@@ -5808,7 +5809,7 @@ validate_cksum:
 					if (net->port == 0) {
 						/* UDP encapsulation turned on. */
 						net->mtu -= sizeof(struct udphdr);
-						if (stcb->asoc.smallest_mtu > net->mtu) {
+						if ((stcb != NULL) && (stcb->asoc.smallest_mtu > net->mtu)) {
 							sctp_pathmtu_adjustment(stcb, net->mtu, true);
 						}
 					} else if (port == 0) {
@@ -5877,7 +5878,7 @@ cksum_validated:
 		if (net->port == 0) {
 			/* UDP encapsulation turned on. */
 			net->mtu -= sizeof(struct udphdr);
-			if (stcb->asoc.smallest_mtu > net->mtu) {
+			if ((stcb != NULL) && (stcb->asoc.smallest_mtu > net->mtu)) {
 				sctp_pathmtu_adjustment(stcb, net->mtu, true);
 			}
 		} else if (port == 0) {

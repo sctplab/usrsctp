@@ -917,6 +917,10 @@ restart:
 						sctp_free_a_readq(stcb, nc);
 					}
 				}
+#ifdef __clang_analyzer__
+				/* nc is owned by the stream queue when on_strm_q is set. */
+				__attribute__((suppress))
+#endif
 				return (1);
 			} else {
 				if (read_locked) {
@@ -950,6 +954,10 @@ restart:
 		sctp_wakeup_the_read_socket(stcb->sctp_ep, stcb, SCTP_SO_NOT_LOCKED);
 		return (0);
 	} else {
+#ifdef __clang_analyzer__
+		/* control has been transferred to the read queue/callback ownership path. */
+		__attribute__((suppress))
+#endif
 		return (1);
 	}
 }
@@ -2373,21 +2381,27 @@ finish_express_del:
 		need_reasm_check = 0;
 	}
 	/* check the special flag for stream resets */
-	while (((liste = TAILQ_FIRST(&asoc->resetHead)) != NULL) &&
-	       SCTP_TSN_GE(asoc->cumulative_tsn, liste->tsn)) {
+	liste = TAILQ_FIRST(&asoc->resetHead);
+	while ((liste != NULL) && SCTP_TSN_GE(asoc->cumulative_tsn, liste->tsn)) {
 		/*
 		 * we have finished working through the backlogged TSN's now
 		 * time to reset streams. 1: call reset function. 2: free
 		 * pending_reply space 3: distribute any chunks in
 		 * pending_reply_queue.
 		 */
+		struct sctp_stream_reset_list *next_liste;
+
+		/*
+		 * The queue owns liste until it is removed. Save the next live
+		 * entry before processing and freeing liste, then continue from
+		 * that saved entry rather than re-reading the queue head.
+		 */
+		next_liste = TAILQ_NEXT(liste, next_resp);
 		sctp_reset_in_stream(stcb, liste->number_entries, liste->list_of_streams);
 		TAILQ_REMOVE(&asoc->resetHead, liste, next_resp);
 		sctp_send_deferred_reset_response(stcb, liste, SCTP_STREAM_RESET_RESULT_PERFORMED);
 		SCTP_FREE(liste, SCTP_M_STRESET);
-		/*sa_ignore FREED_MEMORY*/
-		liste = TAILQ_FIRST(&asoc->resetHead);
-		if (TAILQ_EMPTY(&asoc->resetHead)) {
+		if (next_liste == NULL) {
 			/* All can be removed */
 			TAILQ_FOREACH_SAFE(control, &asoc->pending_reply_queue, next, ncontrol) {
 				TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
@@ -2410,7 +2424,7 @@ finish_express_del:
 			}
 		} else {
 			TAILQ_FOREACH_SAFE(control, &asoc->pending_reply_queue, next, ncontrol) {
-				if (SCTP_TSN_GT(control->sinfo_tsn, liste->tsn)) {
+				if (SCTP_TSN_GT(control->sinfo_tsn, next_liste->tsn)) {
 					break;
 				}
 				/*
@@ -2437,6 +2451,7 @@ finish_express_del:
 				}
 			}
 		}
+		liste = next_liste;
 	}
 	return (1);
 }

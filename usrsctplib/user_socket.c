@@ -3475,6 +3475,7 @@ usrsctp_dumppacket(const void *buf, size_t len, int outbound)
 	pos = 0;
 #ifdef _WIN32
 	ftime(&tb);
+	// cppcheck-suppress uninitvar ; localtime_s initializes its output parameter on Win32.
 	localtime_s(&t, &tb.time);
 #if defined(__MINGW32__)
 	if (snprintf(dump_buf, PREAMBLE_LENGTH + 1, PREAMBLE_FORMAT,

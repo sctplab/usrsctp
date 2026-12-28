@@ -321,6 +321,7 @@ main(int argc, char *argv[])
 	unsigned long value;
 	char *end;
 
+	// cppcheck-suppress invalidFunctionArg ; MinGW defines _IONBF as 4, a valid CRT mode.
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc > 3) {
 		usage(argv[0]);

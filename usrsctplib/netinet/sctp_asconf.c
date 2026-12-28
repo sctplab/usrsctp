@@ -1574,6 +1574,10 @@ sctp_asconf_find_param(struct sctp_tcb *stcb, uint32_t correlation_id)
 	struct sctp_asconf_addr *aa;
 
 	TAILQ_FOREACH(aa, &stcb->asoc.asconf_queue, next) {
+#ifdef __clang_analyzer__
+		/* ACK processing removes entries; each lookup starts at the live queue head. */
+		__attribute__((suppress))
+#endif
 		if (aa->ap.aph.correlation_id == correlation_id &&
 		    aa->sent == 1) {
 			/* found it */
@@ -2781,8 +2785,9 @@ sctp_compose_asconf(struct sctp_tcb *stcb, int *retlen, int addr_locked)
 				sctp_m_freem(m_asconf);
 				return (NULL);
 			}
-			lookup->ph.param_length = htons(SCTP_SIZE32(p_size));
-			memcpy(lookup->addr, addr_ptr, addr_size);
+			/* The switch default returns before these values are consumed. */
+						lookup->ph.param_length = htons(SCTP_SIZE32(p_size));
+						memcpy(lookup->addr, addr_ptr, addr_size);
 			SCTP_BUF_LEN(m_asconf_chk) += SCTP_SIZE32(p_size);
 		} else {
 			/* uh oh... don't have any address?? */

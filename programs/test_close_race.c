@@ -419,6 +419,7 @@ main(int argc, char *argv[])
 	char *end;
 	int ms, rc;
 
+	// cppcheck-suppress invalidFunctionArg ; MinGW defines _IONBF as 4, a valid CRT mode.
 	setvbuf(stdout, NULL, _IONBF, 0);
 	close_race_trace_enabled = (getenv("SCTP_CLOSE_RACE_TRACE") != NULL);
 	if (argc > 3) {
