@@ -309,7 +309,7 @@ jobs:
               -DSCTP_SWITCH_STDIO=ON \
               -Dsctp_build_fuzzer=OFF -Dsctp_werror=OFF -Dsctp_pedantic=OFF \
               -Dsctp_debug=ON -Dsctp_inet=ON -Dsctp_inet6=OFF \
-              -Dsctp_invariants="$invariants" \
+              -Dsctp_invariants="$invariants" -Dsctp_shutdown_trace="$invariants" \
               -DSCTP_USE_MBEDTLS_SHA1=OFF \
               -DSWITCH_TEST_LABEL="$label" -DSWITCH_TEST_OUTPUT_DIR="$output_dir" \
               -DSWITCH2PC_RUNNER="$PWD/switch2pc/scripts/action_run.sh"

@@ -254,6 +254,75 @@ established(struct socket *so)
 	        status.sstat_state == SCTP_ESTABLISHED);
 }
 
+static int
+receive_shutdown_complete(struct socket *sock)
+{
+	union sctp_notification notification;
+	struct sockaddr_conn from;
+	struct sctp_rcvinfo rcvinfo;
+	socklen_t fromlen = sizeof(from);
+	socklen_t infolen = sizeof(rcvinfo);
+	unsigned int infotype = 0;
+	int flags = 0;
+	ssize_t n;
+
+	memset(&from, 0, sizeof(from));
+	memset(&rcvinfo, 0, sizeof(rcvinfo));
+	n = usrsctp_recvv(sock, &notification, sizeof(notification),
+	                  (struct sockaddr *)&from, &fromlen,
+	                  &rcvinfo, &infolen, &infotype, &flags);
+	if (n < 0) {
+		if (errno == EWOULDBLOCK || errno == EAGAIN) {
+			return (0);
+		}
+
+		return (-1);
+	}
+	if ((flags & MSG_NOTIFICATION) != 0 &&
+	    (size_t)n >= sizeof(struct sctp_assoc_change)) {
+		if (notification.sn_header.sn_type == SCTP_ASSOC_CHANGE &&
+		    notification.sn_assoc_change.sac_state == SCTP_SHUTDOWN_COMP) {
+
+			return (1);
+		}
+	}
+	return (0);
+}
+
+static int
+wait_for_shutdown_complete(void)
+{
+	int client_complete = 0;
+	int server_complete = 0;
+	int elapsed;
+
+	for (elapsed = 0; elapsed < TEST_TIMEOUT_SECONDS * 1000; elapsed += 10) {
+		int rc;
+
+		if (!client_complete) {
+			rc = receive_shutdown_complete(a.sock);
+			if (rc < 0) {
+				return (-1);
+			}
+			client_complete = rc;
+		}
+		if (!server_complete) {
+			rc = receive_shutdown_complete(b.sock);
+			if (rc < 0) {
+				return (-1);
+			}
+			server_complete = rc;
+		}
+		if (client_complete && server_complete) {
+
+			return (0);
+		}
+		sctp_test_usleep(10000);
+	}
+
+	return (-1);
+}
+
 static void
 wait_for_flag(int *flag, const char *what)
 {
@@ -400,6 +469,7 @@ main(void)
 	uint8_t message[MESSAGE_SIZE];
 	int i, rc, elapsed;
 
+	// cppcheck-suppress invalidFunctionArg ; MinGW defines _IONBF as 4, a valid CRT mode.
 	setvbuf(stderr, NULL, _IONBF, 0);
 	memset(&a, 0, sizeof(a));
 	memset(&b, 0, sizeof(b));
@@ -458,6 +528,18 @@ main(void)
 	}
 	if (!established(a.sock) || !established(b.sock)) {
 		fprintf(stderr, "Association setup failed: status not established\n");
+		return (EXIT_FAILURE);
+	}
+
+	memset(&event, 0, sizeof(event));
+	event.se_assoc_id = SCTP_CURRENT_ASSOC;
+	event.se_type = SCTP_ASSOC_CHANGE;
+	event.se_on = 1;
+	if (usrsctp_setsockopt(a.sock, IPPROTO_SCTP, SCTP_EVENT,
+	                       &event, sizeof(event)) < 0 ||
+	    usrsctp_setsockopt(b.sock, IPPROTO_SCTP, SCTP_EVENT,
+	                       &event, sizeof(event)) < 0) {
+		perror("enable SCTP association-change notifications");
 		return (EXIT_FAILURE);
 	}
 
@@ -538,6 +620,20 @@ main(void)
 	pthread_join(receiver, NULL);
 	if (!third_receive_valid) {
 		fprintf(stderr, "R5 receive sequence failed: message B was not intact\n");
+		return (EXIT_FAILURE);
+	}
+
+	if (usrsctp_set_non_blocking(b.sock, 1) < 0) {
+		perror("set non-blocking mode for shutdown notification");
+		return (EXIT_FAILURE);
+	}
+
+	if (usrsctp_shutdown(a.sock, SHUT_WR) < 0) {
+		perror("usrsctp_shutdown");
+		return (EXIT_FAILURE);
+	}
+	if (wait_for_shutdown_complete() < 0) {
+		fprintf(stderr, "Graceful SCTP shutdown did not complete on both endpoints\n");
 		return (EXIT_FAILURE);
 	}
 
