@@ -5771,23 +5771,12 @@ validate_cksum:
 				}
 				SCTPDBG(SCTP_DEBUG_INPUT1, "Bad cksum in SCTP packet:%x calculated:%x m:%p mlen:%d iphlen:%d\n",
 				        ntohl(cksum_in_hdr), ntohl(cksum_calculated), (void *)m, length, iphlen);
-#if defined(INET) || defined(INET6)
-				if ((ch->chunk_type != SCTP_INITIATION) &&
-				    (net != NULL) && (net->port != port)) {
-					if (net->port == 0) {
-						/* UDP encapsulation turned on. */
-						net->mtu -= sizeof(struct udphdr);
-						if (stcb->asoc.smallest_mtu > net->mtu) {
-							sctp_pathmtu_adjustment(stcb, net->mtu, true);
-						}
-					} else if (port == 0) {
-						/* UDP encapsulation turned off. */
-						net->mtu += sizeof(struct udphdr);
-						/* XXX Update smallest_mtu */
-					}
-					net->port = port;
-				}
-#endif
+				/*
+				 * Do not update the remote UDP encapsulation
+				 * port here: the checksum is invalid and the
+				 * verification tag has not been checked
+				 * (RFC 6951, Section 5.4).
+				 */
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 				if (net != NULL) {
 					net->flowtype = mflowtype;
@@ -5841,7 +5830,15 @@ cksum_validated:
 		                                 sh, ch, &inp, &net, vrf_id);
 	}
 #if defined(INET) || defined(INET6)
+	/*
+	 * Only update the remote UDP encapsulation port after checking
+	 * the verification tag (RFC 6951, Section 5.4).  Otherwise a
+	 * spoofed packet with a wrong verification tag could redirect
+	 * the association's outgoing traffic to an arbitrary UDP port
+	 * on the peer's address.
+	 */
 	if ((ch->chunk_type != SCTP_INITIATION) &&
+	    (stcb != NULL) && (ntohl(sh->v_tag) == stcb->asoc.my_vtag) &&
 	    (net != NULL) && (net->port != port)) {
 		if (net->port == 0) {
 			/* UDP encapsulation turned on. */
@@ -5966,6 +5963,7 @@ cksum_validated:
 			inp = stcb->sctp_ep;
 #if defined(INET) || defined(INET6)
 			if ((ch->chunk_type != SCTP_INITIATION) &&
+			    (ntohl(sh->v_tag) == stcb->asoc.my_vtag) &&
 			    (net != NULL) && (net->port != port)) {
 				if (net->port == 0) {
 					/* UDP encapsulation turned on. */
