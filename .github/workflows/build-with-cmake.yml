@@ -420,3 +420,21 @@ jobs:
               -Dsctp_invariants="$invariants" -DSCTP_USE_MBEDTLS_SHA1=OFF
             cmake --build "$build_dir" --target usrsctp --parallel 2
           done
+
+  solaris:
+    name: Solaris 11.4 - CMake feature matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix on Solaris
+        uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7
+        with:
+          release: "11.4-gcc"
+          cpu: 2
+          cache-after-prepare: true
+          prepare: |
+            pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: |
+            set -eux
+            sh .github/scripts/cmake-feature-matrix.sh build gmake

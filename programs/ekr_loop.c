@@ -764,6 +764,17 @@ main(int argc, char *argv[])
 	 * reliably wake a thread blocked in recv() on all BSD platforms.
 	 */
 	debug_printf_clean("EKR_LOOP stopping UDP readers\n");
+#if defined(__sun)
+	/* Wake the peer readers before shutting down either receive side. */
+	if (send(fd_s, "", 0, 0) < 0) {
+		perror("send client UDP wakeup");
+		exit(EXIT_FAILURE);
+	}
+	if (send(fd_c, "", 0, 0) < 0) {
+		perror("send server UDP wakeup");
+		exit(EXIT_FAILURE);
+	}
+#else
 	if (shutdown(fd_c, SHUT_RD) < 0) {
 		perror("shutdown client UDP socket");
 		exit(EXIT_FAILURE);
@@ -772,6 +783,7 @@ main(int argc, char *argv[])
 		perror("shutdown server UDP socket");
 		exit(EXIT_FAILURE);
 	}
+#endif
 	debug_printf_clean("EKR_LOOP UDP readers shut down; joining threads\n");
 	if ((rc = pthread_join(tid_c, NULL)) != 0) {
 		debug_printf_clean("pthread_join tid_c: %s\n", strerror(rc));

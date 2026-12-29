@@ -181,6 +181,25 @@ jobs:
             ./configure
             gmake -j2
 
+  solaris:
+    name: Solaris 11.4 - Autotools build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7
+        with:
+          release: "11.4-gcc"
+          cpu: 2
+          cache-after-prepare: true
+          prepare: |
+            pkg install --accept developer/build/gnu-make developer/build/autoconf developer/build/automake developer/build/libtool || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: |
+            set -eux
+            ./bootstrap
+            ./configure
+            gmake -j2
+
   gnu-hurd:
     name: GNU Hurd 2025 - Autotools build
     runs-on: ubuntu-24.04
