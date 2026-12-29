@@ -30,7 +30,7 @@ The workflows use native GitHub-hosted runners where available and virtual machi
 | GNU Hurd | GNU Hurd 2025 x86_64 VM | Standard CMake profile, Autotools and CTest coverage. |
 | ARM Linux | Raspberry Pi OS 32-bit ARMv7 environment | Standard CMake profile, Autotools, CTest and integration coverage under emulation. |
 | Nintendo Switch | DevkitPro toolchain / Switch test environment | IPv4-only CMake library configurations and dedicated CTest smoke/regression execution on the target test environment. |
-| QNX | QNX 8.0 hosted QEMU environment | Build and CTest jobs are present but currently disabled pending a persistent cache arrangement. They are not part of the active CI gate. |
+| QNX | QNX 8.0 hosted QEMU environment | CMake build and CTest jobs run the standard-6 profile using the encrypted QNX SDK cache. |
 
 A VM or emulator job establishes coverage in that configured environment; it is not equivalent to qualification on every hardware model or deployment configuration. Likewise, a successful library build is not evidence that the complete runtime test suite ran on that target.
 
@@ -61,7 +61,7 @@ The profile names describe the number and purpose of configurations, not separat
 
 The full profile is the broadest feature/build-type sweep. The standard profile provides a consistent, smaller cross-platform sample. The IPv4-only profile avoids requesting an unsupported feature from the Switch toolchain.
 
-The general CMake build matrix currently schedules 190 profile configurations across its active profile assignments: 32 each on Ubuntu, macOS, Windows and FreeBSD; six on each standard-profile target (including separate MinGW x64 and x86 builds); and two DevkitPro configurations. This count excludes the separate Apple SDK, MSVC/NMake, and other specialized build steps. QNX is disabled and excluded from the active count.
+The general CMake build matrix currently schedules 190 profile configurations across its active profile assignments: 32 each on Ubuntu, macOS, Windows and FreeBSD; six on each standard-profile target (including QNX and separate MinGW x64 and x86 builds); and two DevkitPro configurations. This count excludes the separate Apple SDK, MSVC/NMake, and other specialized build steps.
 
 Windows also has specialized MSVC and NMake build steps in addition to the general matrix. Apple SDK builds are separate because they use Xcode and target-specific SDK/toolchain settings rather than the normal host feature matrix.
 
@@ -87,7 +87,7 @@ CTest is the common test runner for the CMake-based test workflows. Tests are re
 - **Regression tests** are selected with `ctest -L regression` on the full IPv4 + IPv6 + invariants configuration.
 - **Full registered-suite checks** run with `ctest -LE integration` on Ubuntu and macOS across Debug and RelWithDebInfo standard-profile configurations. Integration tests are excluded here because they have their own workflow.
 - Windows has dedicated MSVC and MinGW CTest steps. DevkitPro builds and runs its target-specific CTest applications.
-- QNX CTest coverage is defined but currently disabled with the QNX build job.
+- QNX runs the standard-6 CTest profile on the hosted QEMU environment.
 
 The set of tests that can execute varies by operating system, toolchain and available facilities. Platform-specific exclusions in test registration should be read as explicit coverage boundaries, not as evidence that a test passed on that platform.
 

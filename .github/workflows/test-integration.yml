@@ -55,7 +55,7 @@ jobs:
         with:
           release: "15"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: pkg install -y cmake gmake
           run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
@@ -69,7 +69,7 @@ jobs:
         with:
           release: "10"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           sync: scp
           prepare: |
             set -ex
@@ -90,7 +90,7 @@ jobs:
         with:
           release: "7.8"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: pkg_add cmake gmake
           run: |
             set -eux
@@ -106,7 +106,7 @@ jobs:
         with:
           release: "6"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: pkg install -y cmake gmake
           run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
@@ -138,7 +138,7 @@ jobs:
         with:
           release: "202604-build"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
           run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
@@ -153,7 +153,7 @@ jobs:
         with:
           release: "11.4-gcc"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
           run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake

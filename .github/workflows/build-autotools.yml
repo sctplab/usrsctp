@@ -72,7 +72,7 @@ jobs:
         with:
           release: "15"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: pkg install -y gmake autoconf automake libtool pkgconf
           run: |
             set -eux
@@ -90,7 +90,7 @@ jobs:
         with:
           release: "10"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           sync: scp
           prepare: |
             set -ex
@@ -114,7 +114,7 @@ jobs:
         with:
           release: "7.8"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: pkg_add gmake autoconf%2.72 automake%1.18 libtool
           run: |
             set -eux
@@ -134,7 +134,7 @@ jobs:
         with:
           release: "6"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: pkg install -y gmake autoconf automake libtool pkgconf
           run: |
             set -eux
@@ -172,7 +172,7 @@ jobs:
         with:
           release: "202604-build"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg install --accept developer/build/gnu-make developer/build/autoconf developer/build/automake developer/build/libtool || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
           run: |
@@ -191,7 +191,7 @@ jobs:
         with:
           release: "11.4-gcc"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg install --accept developer/build/gnu-make developer/build/autoconf developer/build/automake developer/build/libtool || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
           run: |
@@ -213,7 +213,7 @@ jobs:
           mem: 4096
           cpu: 1
           sync: rsync
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential autoconf automake libtool pkg-config

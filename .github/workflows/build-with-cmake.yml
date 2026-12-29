@@ -59,7 +59,6 @@ jobs:
           cmake --build "build-${{ matrix.sdk }}" --config Release --target usrsctp
 
   qnx:
-    if: ${{ false }} # Temporarily disabled after successful build and CTest validation; restore when persistent QNX cache is ready.
     name: QNX 8.0 - GitHub-hosted QEMU
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -87,7 +86,7 @@ jobs:
         with:
           release: "15"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg install -y cmake gmake
           run: |
@@ -105,7 +104,7 @@ jobs:
         with:
           release: "10"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           sync: scp
           prepare: |
             set -ex
@@ -129,7 +128,7 @@ jobs:
         with:
           release: "7.8"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg_add cmake gmake
           run: |
@@ -149,7 +148,7 @@ jobs:
         with:
           release: "6"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg install -y cmake gmake
           run: |
@@ -186,7 +185,7 @@ jobs:
         with:
           release: "202604-build"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
           run: |
@@ -207,7 +206,7 @@ jobs:
           mem: 4096
           cpu: 1
           sync: rsync
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
@@ -369,7 +368,7 @@ jobs:
         with:
           release: "11.4-gcc"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: |
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
           run: |

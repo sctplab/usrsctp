@@ -65,7 +65,7 @@ jobs:
         with:
           release: "15"
           cpu: 2
-          cache-after-prepare: true
+          disable-cache: true
           prepare: pkg install -y meson ninja
           run: |
             set -eux
