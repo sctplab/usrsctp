@@ -24,7 +24,7 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
-            sh .github/scripts/cmake-feature-matrix.sh test make
+            sh .github/scripts/cmake-feature-matrix.sh test standard-6 make
           '
 
   qnx:
@@ -57,9 +57,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
       - name: Build and test Debug feature matrix
-        run: TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test make
+        run: TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test standard-6 make
       - name: Build and test RelWithDebInfo CTest matrix
-        run: CMAKE_BUILD_TYPE=RelWithDebInfo BUILD_ROOT=build-cmake-relwithdebinfo TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test make
+        run: CMAKE_BUILD_TYPE=RelWithDebInfo BUILD_ROOT=build-cmake-relwithdebinfo TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test standard-6 make
 
   macos:
     name: macOS - CTest smoke and regression matrix
@@ -69,9 +69,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: brew install cmake make
       - name: Build and test Debug feature matrix
-        run: TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test gmake
+        run: TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test standard-6 gmake
       - name: Build and test RelWithDebInfo CTest matrix
-        run: CMAKE_BUILD_TYPE=RelWithDebInfo BUILD_ROOT=build-cmake-relwithdebinfo TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test gmake
+        run: CMAKE_BUILD_TYPE=RelWithDebInfo BUILD_ROOT=build-cmake-relwithdebinfo TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test standard-6 gmake
 
   freebsd:
     name: FreeBSD 15 - CTest smoke and regression matrix
@@ -85,7 +85,7 @@ jobs:
           cpu: 2
           cache-after-prepare: true
           prepare: pkg install -y cmake gmake
-          run: sh .github/scripts/cmake-feature-matrix.sh test gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
 
   netbsd:
     name: NetBSD 10 - CTest smoke and regression matrix
@@ -106,7 +106,7 @@ jobs:
             /usr/sbin/pkg_add -u cmake gmake
           run: |
             set -eux
-            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh test gmake
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
 
   openbsd:
     name: OpenBSD 7.8 - CTest smoke and regression matrix
@@ -122,7 +122,7 @@ jobs:
           prepare: pkg_add cmake gmake
           run: |
             set -eux
-            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh test gmake
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
 
   dragonflybsd:
     name: DragonFlyBSD 6 - CTest smoke and regression matrix
@@ -136,7 +136,7 @@ jobs:
           cpu: 2
           cache-after-prepare: true
           prepare: pkg install -y cmake gmake
-          run: sh .github/scripts/cmake-feature-matrix.sh test gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
 
   raspbian-arm:
     name: Raspberry Pi OS ARMv7 - CTest smoke and regression matrix
@@ -154,7 +154,7 @@ jobs:
             set -eux
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
-            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh test make
+            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh test standard-6 make
 
   openindiana:
     name: OpenIndiana - CTest smoke and regression matrix
@@ -169,7 +169,7 @@ jobs:
           cache-after-prepare: true
           prepare: |
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
-          run: sh .github/scripts/cmake-feature-matrix.sh test gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
 
   solaris:
     name: Solaris 11.4 - CTest smoke and regression matrix
@@ -184,7 +184,7 @@ jobs:
           cache-after-prepare: true
           prepare: |
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
-          run: sh .github/scripts/cmake-feature-matrix.sh test gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
 
   gnu-hurd:
     name: GNU Hurd 2025 - CTest smoke and regression matrix
@@ -203,7 +203,7 @@ jobs:
           prepare: |
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
-          run: CFLAGS="-D_GNU_SOURCE -pthread" sh .github/scripts/cmake-feature-matrix.sh test make
+          run: CFLAGS="-D_GNU_SOURCE -pthread" sh .github/scripts/cmake-feature-matrix.sh test standard-6 make
 
   windows-msvc:
     name: Windows - MSVC CMake smoke tests

@@ -8,3 +8,5 @@ This is a userland SCTP stack supporting FreeBSD, OpenBSD, Linux, Mac OS X and W
 See [manual](Manual.md) for more information.
 
 Current continuous-integration results are available from [GitHub Actions](../../actions/workflows/build-with-cmake.yml). The status of continuous integration testing used to be available on [Buildbot](http://buildbot.nplab.de:18010/#/console).
+
+See [CI strategy](CI.md) for an overview of the supported CI platforms, build profiles, tests, fuzzing, and static analysis.

@@ -24,7 +24,7 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
-            sh .github/scripts/cmake-feature-matrix.sh integration make
+            sh .github/scripts/cmake-feature-matrix.sh integration standard-6 make
           '
 
   ubuntu:
@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
-      - run: sh .github/scripts/cmake-feature-matrix.sh integration make
+      - run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 make
 
   macos:
     name: macOS - CTest local integration test
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: brew install cmake make
-      - run: sh .github/scripts/cmake-feature-matrix.sh integration gmake
+      - run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
   freebsd:
     name: FreeBSD 15 - CTest local integration test
@@ -57,7 +57,7 @@ jobs:
           cpu: 2
           cache-after-prepare: true
           prepare: pkg install -y cmake gmake
-          run: sh .github/scripts/cmake-feature-matrix.sh integration gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
   netbsd:
     name: NetBSD 10 - CTest local integration test
@@ -78,7 +78,7 @@ jobs:
             /usr/sbin/pkg_add -u cmake gmake
           run: |
             set -eux
-            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh integration gmake
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
   openbsd:
     name: OpenBSD 7.8 - CTest local integration test
@@ -94,7 +94,7 @@ jobs:
           prepare: pkg_add cmake gmake
           run: |
             set -eux
-            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh integration gmake
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
   dragonflybsd:
     name: DragonFlyBSD 6 - CTest local integration test
@@ -108,7 +108,7 @@ jobs:
           cpu: 2
           cache-after-prepare: true
           prepare: pkg install -y cmake gmake
-          run: sh .github/scripts/cmake-feature-matrix.sh integration gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
   raspbian-arm:
     name: Raspberry Pi OS ARMv7 - CTest local integration test
@@ -126,7 +126,7 @@ jobs:
             set -eux
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
-            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh integration make
+            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh integration standard-6 make
 
   openindiana:
     name: OpenIndiana - CTest local integration test
@@ -141,7 +141,7 @@ jobs:
           cache-after-prepare: true
           prepare: |
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
-          run: sh .github/scripts/cmake-feature-matrix.sh integration gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
   solaris:
     name: Solaris 11.4 - CTest local integration test
@@ -156,7 +156,7 @@ jobs:
           cache-after-prepare: true
           prepare: |
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
-          run: sh .github/scripts/cmake-feature-matrix.sh integration gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
 
   windows-msvc:
     name: Windows - MSVC local integration tests (x64/x86)

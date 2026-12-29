@@ -24,7 +24,7 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
-            sh .github/scripts/cmake-feature-matrix.sh build make
+            sh .github/scripts/cmake-feature-matrix.sh build standard-6 make
           '
 
   apple-sdk:
@@ -73,16 +73,13 @@ jobs:
           cache-passphrase: ${{ secrets.QNX_CACHE_PASSPHRASE }}
           accept-qnx-license: ${{ vars.ACCEPT_QNX_LICENSE }}
           build: |
-            cmake -S . -B build-qnx -DCMAKE_TOOLCHAIN_FILE="$SETUP_QNX_TOOLCHAIN" \
-              -DCMAKE_BUILD_TYPE=Debug \
-              -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_inet=ON -Dsctp_inet6=ON \
-              -Dsctp_build_programs=ON -Dsctp_werror=ON
-            cmake --build build-qnx --parallel 2
+            CMAKE_TOOLCHAIN_FILE="$SETUP_QNX_TOOLCHAIN" SCTP_WERROR=ON \
+              sh .github/scripts/cmake-feature-matrix.sh build standard-6 make
  
   freebsd:
     name: FreeBSD - CMake feature matrix
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Build CMake feature matrix on FreeBSD
@@ -95,7 +92,7 @@ jobs:
             pkg install -y cmake gmake
           run: |
             set -eux
-            sh .github/scripts/cmake-feature-matrix.sh build gmake
+            sh .github/scripts/cmake-feature-matrix.sh build full-32 gmake
 
   netbsd:
     name: NetBSD - CMake feature matrix
@@ -118,7 +115,7 @@ jobs:
           run: |
             set -eux
             ulimit -c unlimited
-            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh build gmake
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
             find . -name 'core' -o -name 'core.*'
 
   openbsd:
@@ -138,7 +135,7 @@ jobs:
           run: |
             set -eux
             ulimit -c unlimited
-            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh build gmake
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
             find . -name 'core' -o -name 'core.*'
 
   dragonflybsd:
@@ -157,7 +154,7 @@ jobs:
             pkg install -y cmake gmake
           run: |
             set -eux
-            sh .github/scripts/cmake-feature-matrix.sh build gmake
+            sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
 
   raspbian-arm:
     name: Raspberry Pi OS - CMake feature matrix (ARMv7 QEMU)
@@ -176,7 +173,7 @@ jobs:
             set -eux
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
-            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh build make
+            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh build standard-6 make
 
   openindiana:
     name: OpenIndiana - CMake feature matrix
@@ -194,7 +191,7 @@ jobs:
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
           run: |
             set -eux
-            sh .github/scripts/cmake-feature-matrix.sh build gmake
+            sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
 
   gnu-hurd:
     name: GNU Hurd - CMake feature matrix
@@ -216,7 +213,7 @@ jobs:
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
           run: |
             set -eux
-            CFLAGS="-D_GNU_SOURCE -pthread" sh .github/scripts/cmake-feature-matrix.sh build make
+            CFLAGS="-D_GNU_SOURCE -pthread" sh .github/scripts/cmake-feature-matrix.sh build standard-6 make
 
   windows:
     name: Windows - MSVC, NMake and MinGW build compatibility (x86/x64)
@@ -297,98 +294,39 @@ jobs:
       - name: Build MinGW CMake x64 feature matrix
         if: ${{ !cancelled() }}
         shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF ON OFF"; do
-            read -r inet inet6 invariants <<< "$config"
-            build_dir="build-mingw-x64-$inet-$inet6-$invariants"
-            cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-              -Dsctp_debug=ON -Dsctp_inet="$inet" -Dsctp_inet6="$inet6" \
-              -Dsctp_invariants="$invariants" -Dsctp_build_programs=ON
-            cmake --build "$build_dir" --parallel 2
-          done
-
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: sh .github/scripts/cmake-feature-matrix.sh build standard-6
       - name: Build MinGW CMake x86 feature matrix
         if: ${{ !cancelled() }}
         shell: msys2 {0}
+        env:
+          CMAKE_GENERATOR: Ninja
+          CMAKE_C_COMPILER: /mingw32/bin/gcc.exe
+          CMAKE_AR: /mingw32/bin/ar.exe
+          CMAKE_RANLIB: /mingw32/bin/ranlib.exe
         run: |
-          set -euo pipefail
           export PATH="/mingw32/bin:/ucrt64/bin:/usr/bin:$PATH"
-          for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF ON OFF"; do
-            read -r inet inet6 invariants <<< "$config"
-            build_dir="build-mingw-x86-$inet-$inet6-$invariants"
-            cmake -S . -B "$build_dir" -G Ninja \
-              -DCMAKE_C_COMPILER=/mingw32/bin/gcc.exe \
-              -DCMAKE_AR=/mingw32/bin/ar.exe \
-              -DCMAKE_RANLIB=/mingw32/bin/ranlib.exe \
-              -DCMAKE_BUILD_TYPE=Debug \
-              -Dsctp_debug=ON -Dsctp_inet="$inet" -Dsctp_inet6="$inet6" \
-              -Dsctp_invariants="$invariants" -Dsctp_build_programs=ON
-            cmake --build "$build_dir" --parallel 2
-          done
-
+          sh .github/scripts/cmake-feature-matrix.sh build standard-6
 
   build:
+    name: ${{ matrix.platform }} - CMake full feature matrix
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 240
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 3
       matrix:
-        platform: [ubuntu-latest, macos-latest, windows-latest]
-        cmake_build_type: [Debug, RelWithDebInfo]
-        sctp_debug: [ON, OFF]
-        sctp_invariants: [ON, OFF]
-        sctp_inet6: [ON, OFF]
-        sctp_inet: [ON, OFF]
-
-    name: ${{ matrix.platform == 'macos-latest' && 'macOS' || matrix.platform }} - ${{ matrix.cmake_build_type }} - debug=${{ matrix.sctp_debug }} - invariants=${{ matrix.sctp_invariants }} - IPv4=${{ matrix.sctp_inet }} - IPv6=${{ matrix.sctp_inet6 }}
-    runs-on: ${{ matrix.platform }}
-    timeout-minutes: 90
-
+        platform: [ubuntu-latest, macos-latest, windows-2022]
+    env:
+      CMAKE_GENERATOR: ${{ matrix.platform == 'windows-2022' && 'Visual Studio 17 2022' || 'Unix Makefiles' }}
+      CMAKE_BUILD_TARGET: install
+      CMAKE_INSTALL_PREFIX: ${{ github.workspace }}/cmake_install
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        path: 'usrsctp_source'
-
-    - name: Verify Ninja (macOS)
-      if: ${{ matrix.platform == 'macos-latest' }}
-      run: ninja --version
-
-    - name: Prepare build and install directories
-      shell: bash
-      run: |
-        mkdir -p cmake_build
-        mkdir -p cmake_install
-
-    - name: Configure CMake
-      shell: bash
-      run: |
-        cd cmake_build
-        generator_args=()
-        if [ "$RUNNER_OS" = "macOS" ]; then
-          generator_args=(-G Ninja)
-        fi
-        cmake "${generator_args[@]}" -DCMAKE_BUILD_TYPE=${{ matrix.cmake_build_type }} \
-              -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-              -DCMAKE_VERBOSE_MAKEFILE:BOOL=ON \
-              -Dsctp_debug=${{ matrix.sctp_debug }} \
-              -Dsctp_invariants=${{ matrix.sctp_invariants }} \
-              -Dsctp_inet6=${{ matrix.sctp_inet6 }} \
-              -Dsctp_inet=${{ matrix.sctp_inet }} \
-              -Dsctp_build_programs=ON \
-              -Dsctp_build_fuzzer=OFF \
-              -DCMAKE_INSTALL_PREFIX=${GITHUB_WORKSPACE}/cmake_install \
-              ${GITHUB_WORKSPACE}/usrsctp_source
-
-
-    - name: Build and install CMake configuration
-      shell: bash
-      timeout-minutes: 45
-      run: |
-        cmake --build cmake_build \
-              --parallel 2 \
-              --config ${{ matrix.cmake_build_type }} \
-              --target install \
-              --clean-first
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake full feature matrix
+        shell: bash
+        run: sh .github/scripts/cmake-feature-matrix.sh build full-32
 
   devkitpro-build:
     name: DevkitPro - CMake feature matrix
@@ -404,22 +342,21 @@ jobs:
         run: |
           set -euo pipefail
           export DEVKITPRO=/opt/devkitpro
-          SWITCH_CFLAGS="-Wno-pedantic -D__SWITCH__ -D_DEFAULT_SOURCE=1 -I$DEVKITPRO/libnx/include -march=armv8-a -mtune=cortex-a57 -mtp=soft -fPIE"
-          for invariants in ON OFF; do
-            build_dir="build-switch-ipv4-invariants-$invariants"
-            cmake -S . -B "$build_dir" -G "Unix Makefiles" \
-              -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-              -DCMAKE_C_COMPILER="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" \
-              -DCMAKE_AR="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ar" \
-              -DCMAKE_RANLIB="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ranlib" \
-              -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
-              -DCMAKE_C_FLAGS_INIT="$SWITCH_CFLAGS" -DCMAKE_BUILD_TYPE=Debug \
-              -Dsctp_build_shared_lib=OFF -Dsctp_build_programs=OFF \
-              -Dsctp_build_fuzzer=OFF -Dsctp_werror=OFF -Dsctp_pedantic=OFF \
-              -Dsctp_debug=ON -Dsctp_inet=ON -Dsctp_inet6=OFF \
-              -Dsctp_invariants="$invariants" -DSCTP_USE_MBEDTLS_SHA1=OFF
-            cmake --build "$build_dir" --target usrsctp --parallel 2
-          done
+          export CMAKE_GENERATOR="Unix Makefiles"
+          export CMAKE_SYSTEM_NAME=Generic
+          export CMAKE_SYSTEM_PROCESSOR=aarch64
+          export CMAKE_C_COMPILER="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc"
+          export CMAKE_AR="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ar"
+          export CMAKE_RANLIB="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ranlib"
+          export CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+          export CMAKE_C_FLAGS_INIT="-Wno-pedantic -D__SWITCH__ -D_DEFAULT_SOURCE=1 -I$DEVKITPRO/libnx/include -march=armv8-a -mtune=cortex-a57 -mtp=soft -fPIE"
+          export SCTP_BUILD_SHARED_LIB=OFF
+          export SCTP_BUILD_PROGRAMS=OFF
+          export SCTP_WERROR=OFF
+          export SCTP_PEDANTIC=OFF
+          export SCTP_USE_MBEDTLS_SHA1=OFF
+          export CMAKE_BUILD_TARGET=usrsctp
+          sh .github/scripts/cmake-feature-matrix.sh build ipv4-2
 
   solaris:
     name: Solaris 11.4 - CMake feature matrix
@@ -437,4 +374,4 @@ jobs:
             pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
           run: |
             set -eux
-            sh .github/scripts/cmake-feature-matrix.sh build gmake
+            sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
