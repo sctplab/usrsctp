@@ -132,6 +132,7 @@ static void handle_upcall(struct socket *sock, void *arg, int flgs)
 			perror("usrsctp_sendv");
 			usrsctp_close(sock);
 		} else {
+			// cppcheck-suppress invalidPrintfArgType_sint ; MinGW win32 ssize_t is the signed size_t counterpart (int).
 			printf("%zd bytes sent\n", bytesSent);
 		}
 	}

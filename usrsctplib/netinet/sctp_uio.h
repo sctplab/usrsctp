@@ -64,6 +64,13 @@ typedef uint32_t sctp_assoc_t;
 #define SCTP_CURRENT_ASSOC 1
 #define SCTP_ALL_ASSOC     2
 
+#if !defined(__Userspace__)
+typedef struct uio sctp_uio_t;
+#define SCTP_UIO_RESID(uio) ((uio)->uio_resid)
+#else
+#define SCTP_UIO_RESID(uio) ((uio)->sctp_uio_resid)
+#endif
+
 struct sctp_event {
 	sctp_assoc_t se_assoc_id;
 	uint16_t     se_type;
@@ -1277,7 +1284,11 @@ struct sctp_log {
 int
 sctp_lower_sosend(struct socket *so,
     struct sockaddr *addr,
+#if defined(__Userspace__)
+    sctp_uio_t *uio,
+#else
     struct uio *uio,
+#endif
     struct mbuf *top,
     struct mbuf *control,
     int flags,
@@ -1295,7 +1306,11 @@ sctp_lower_sosend(struct socket *so,
 
 int
 sctp_sorecvmsg(struct socket *so,
+#if defined(__Userspace__)
+    sctp_uio_t *uio,
+#else
     struct uio *uio,
+#endif
     struct mbuf **mp,
     struct sockaddr *from,
     int fromlen,

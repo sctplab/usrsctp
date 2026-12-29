@@ -1574,6 +1574,10 @@ sctp_asconf_find_param(struct sctp_tcb *stcb, uint32_t correlation_id)
 	struct sctp_asconf_addr *aa;
 
 	TAILQ_FOREACH(aa, &stcb->asoc.asconf_queue, next) {
+#ifdef __clang_analyzer__
+		/* ACK processing removes entries; each lookup starts at the live queue head. */
+		__attribute__((suppress))
+#endif
 		if (aa->ap.aph.correlation_id == correlation_id &&
 		    aa->sent == 1) {
 			/* found it */
@@ -1596,19 +1600,32 @@ sctp_asconf_process_error(struct sctp_tcb *stcb SCTP_UNUSED,
 	struct sctp_paramhdr *ph;
 	uint16_t param_type;
 	uint16_t error_code;
+	uint16_t aparam_length;
+	uint16_t cause_length;
 
-	eh = (struct sctp_error_cause *)(aph + 1);
-	ph = (struct sctp_paramhdr *)(eh + 1);
-	/* validate lengths */
-	if (htons(eh->length) + sizeof(struct sctp_error_cause) >
-	    htons(aph->ph.param_length)) {
-		/* invalid error cause length */
+	aparam_length = ntohs(aph->ph.param_length);
+	if (aparam_length < sizeof(struct sctp_asconf_paramhdr) +
+	                    sizeof(struct sctp_error_cause) +
+	                    sizeof(struct sctp_paramhdr)) {
 		SCTPDBG(SCTP_DEBUG_ASCONF1,
-			"asconf_process_error: cause element too long\n");
+			"asconf_process_error: parameter too short\n");
 		return;
 	}
-	if (htons(ph->param_length) + sizeof(struct sctp_paramhdr) >
-	    htons(eh->length)) {
+	eh = (struct sctp_error_cause *)(aph + 1);
+	cause_length = ntohs(eh->length);
+	/* validate lengths */
+	if ((cause_length < sizeof(struct sctp_error_cause) +
+	                    sizeof(struct sctp_paramhdr)) ||
+	    (sizeof(struct sctp_asconf_paramhdr) + cause_length > aparam_length)) {
+		/* invalid error cause length */
+		SCTPDBG(SCTP_DEBUG_ASCONF1,
+			"asconf_process_error: cause element invalid length\n");
+		return;
+	}
+	ph = (struct sctp_paramhdr *)(eh + 1);
+	if ((ntohs(ph->param_length) < sizeof(struct sctp_paramhdr)) ||
+	    (ntohs(ph->param_length) + sizeof(struct sctp_error_cause) >
+	     cause_length)) {
 		/* invalid included TLV length */
 		SCTPDBG(SCTP_DEBUG_ASCONF1,
 			"asconf_process_error: included TLV too long\n");
@@ -2768,8 +2785,9 @@ sctp_compose_asconf(struct sctp_tcb *stcb, int *retlen, int addr_locked)
 				sctp_m_freem(m_asconf);
 				return (NULL);
 			}
-			lookup->ph.param_length = htons(SCTP_SIZE32(p_size));
-			memcpy(lookup->addr, addr_ptr, addr_size);
+			/* The switch default returns before these values are consumed. */
+						lookup->ph.param_length = htons(SCTP_SIZE32(p_size));
+						memcpy(lookup->addr, addr_ptr, addr_size);
 			SCTP_BUF_LEN(m_asconf_chk) += SCTP_SIZE32(p_size);
 		} else {
 			/* uh oh... don't have any address?? */

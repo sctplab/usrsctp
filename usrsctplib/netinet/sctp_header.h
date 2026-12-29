@@ -93,7 +93,11 @@ struct sctp_supported_addr_param {
 /* heartbeat info parameter */
 struct sctp_heartbeat_info_param {
 	struct sctp_paramhdr ph;
+#ifdef _WIN32
+	long time_value_1;
+#else
 	time_t time_value_1;
+#endif
 	uint32_t time_value_2;
 	uint32_t random_value1;
 	uint32_t random_value2;

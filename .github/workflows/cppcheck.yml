@@ -1,0 +1,154 @@
+name: Cppcheck
+
+on:
+  push:
+    branches: [master, 'release/**']
+  pull_request:
+    paths:
+      - 'usrsctplib/**'
+      - 'programs/**'
+      - '.github/workflows/cppcheck.yml'
+      - '.cppcheck-suppressions'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'configure.ac'
+      - 'Makefile.am'
+      - 'programs/Makefile.am'
+      - 'meson.build'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: cppcheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cppcheck:
+    name: Cppcheck (${{ matrix.platform }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: unix64
+            defines: "-D__Userspace__ -D__linux__ -D_GNU_SOURCE -D__USE_MISC -DIP_PKTINFO=1 -DINET -DINET6"
+          - platform: unix32
+            defines: "-D__Userspace__ -D__linux__ -D_GNU_SOURCE -D__USE_MISC -DIP_PKTINFO=1 -DINET -DINET6"
+          - platform: win32A
+            compiler: i686-w64-mingw32-gcc
+            defines: "-D__Userspace__ -DINET -DINET6"
+          - platform: win32W
+            compiler: i686-w64-mingw32-gcc
+            defines: "-D__Userspace__ -DUNICODE -D_UNICODE -DINET -DINET6"
+          - platform: win64
+            compiler: x86_64-w64-mingw32-gcc
+            defines: "-D__Userspace__ -DUNICODE -D_UNICODE -DINET -DINET6"
+          - platform: mips32
+            defines: "-D__Userspace__ -D__linux__ -D_GNU_SOURCE -D__USE_MISC -DIP_PKTINFO=1 -DINET -DINET6"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Cppcheck and platform headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck libbsd-dev
+
+      - name: Install MinGW-w64 cross compilers
+        if: startsWith(matrix.platform, 'win')
+        run: sudo apt-get install -y gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+
+      - name: Prepare MinGW compiler definitions and include paths
+        if: startsWith(matrix.platform, 'win')
+        shell: bash
+        run: |
+          set -euo pipefail
+          compiler="${{ matrix.compiler }}"
+          definitions="cppcheck-${{ matrix.platform }}-predefined.h"
+          "$compiler" -dM -E -x c /dev/null > "$definitions"
+          mapfile -t include_dirs < <("$compiler" -E -v -x c /dev/null 2>&1 | awk '
+            /#include <...> search starts here:/ { in_list=1; next }
+            /End of search list/ { in_list=0 }
+            in_list {
+              print "-I" $0
+            }
+          ')
+          printf -v include_args '%s ' "${include_dirs[@]}"
+          {
+            echo "MINGW_PREDEFINED_HEADER=$definitions"
+            echo "MINGW_INCLUDE_ARGS=$include_args"
+          } >> "$GITHUB_ENV"
+
+      - name: Run Cppcheck with MinGW headers
+        if: startsWith(matrix.platform, 'win')
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a mingw_includes <<< "$MINGW_INCLUDE_ARGS"
+          status=0
+          cppcheck --enable=warning,performance,portability --inline-suppr \
+            --platform=${{ matrix.platform }} --error-exitcode=1 \
+            --suppress=missingIncludeSystem --suppressions-list=.cppcheck-suppressions \
+            --include="$MINGW_PREDEFINED_HEADER" \
+            "${mingw_includes[@]}" \
+            -I. -Iusrsctplib -Iusrsctplib/netinet -Iusrsctplib/netinet6 \
+            -Iusrsctplib/user_include -Iprograms -I/usr/include/bsd \
+            ${{ matrix.defines }} \
+            usrsctplib/ programs/ --output-file=cppcheck-${{ matrix.platform }}.txt || status=$?
+          errors=$(grep -c ': error:' cppcheck-${{ matrix.platform }}.txt || true)
+          warnings=$(grep -c ': warning:' cppcheck-${{ matrix.platform }}.txt || true)
+          {
+            echo "### Cppcheck (${{ matrix.platform }})"
+            echo "- Errors reported: $errors"
+            echo "- Warnings reported: $warnings"
+            echo "- Platform headers: MinGW-w64 compiler include search paths"
+            echo "- Input: direct source analysis (no compilation database)"
+            echo "- Exit status: $status"
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 40 cppcheck-${{ matrix.platform }}.txt || true
+          exit "$status"
+
+      - name: Run Cppcheck with native platform headers
+        if: ${{ !startsWith(matrix.platform, 'win') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .cppcheck-dir
+          queue_header=$(find /usr/include -path '*/sys/queue.h' -print -quit)
+          time_header=$(find /usr/include -path '*/sys/time.h' -print -quit)
+          inet_header=$(find /usr/include -path '*/netinet/in.h' -print -quit)
+          if [ -z "$queue_header" ] || [ -z "$time_header" ] || [ -z "$inet_header" ]; then
+            echo "::error::Could not locate required system headers for Cppcheck."
+            exit 1
+          fi
+          status=0
+          cppcheck --platform=${{ matrix.platform }} --error-exitcode=1 \
+            --enable=warning,performance,portability --inline-suppr \
+            --suppress=missingIncludeSystem --suppressions-list=.cppcheck-suppressions \
+            --cppcheck-build-dir=.cppcheck-dir \
+            --include="$queue_header" --include="$time_header" --include="$inet_header" \
+            ${{ matrix.defines }} \
+            -I. -Iusrsctplib -Iusrsctplib/netinet -Iusrsctplib/netinet6 \
+            -Iusrsctplib/user_include -Iprograms -I/usr/include/bsd \
+            usrsctplib/ programs/ --output-file=cppcheck-${{ matrix.platform }}.txt || status=$?
+          errors=$(grep -c ': error:' cppcheck-${{ matrix.platform }}.txt || true)
+          warnings=$(grep -c ': warning:' cppcheck-${{ matrix.platform }}.txt || true)
+          {
+            echo "### Cppcheck (${{ matrix.platform }})"
+            echo "- Errors reported: $errors"
+            echo "- Warnings reported: $warnings"
+            echo "- Platform model: ${{ matrix.platform }}"
+            echo "- Input: direct source analysis (no compilation database)"
+            echo "- Exit status: $status"
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 40 cppcheck-${{ matrix.platform }}.txt || true
+          exit "$status"
+
+      - name: Upload Cppcheck report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cppcheck-${{ matrix.platform }}
+          path: cppcheck-${{ matrix.platform }}.txt
+          if-no-files-found: warn
+          retention-days: 90

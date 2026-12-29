@@ -752,6 +752,10 @@ int main(int argc, char **argv)
 				struct socket **conn_sock;
 
 				conn_sock = (struct socket **) malloc(sizeof(struct socket *));
+				if (conn_sock == NULL) {
+					perror("malloc");
+					continue;
+				}
 				if ((*conn_sock = usrsctp_accept(psock, (struct sockaddr *) &remote_addr, &addr_len)) == NULL) {
 					perror("usrsctp_accept");
 					continue;
@@ -824,6 +828,10 @@ int main(int argc, char **argv)
 		}
 
 		buffer = malloc(length);
+		if (buffer == NULL) {
+			perror("malloc");
+			exit(1);
+		}
 		memset(buffer, 'b', length);
 
 		if (usrsctp_connect(psock, (struct sockaddr *) &remote_addr, sizeof(struct sockaddr_in)) == -1 ) {

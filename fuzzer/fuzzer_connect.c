@@ -97,8 +97,10 @@ conn_output(void *addr, void *buf, size_t length, uint8_t tos, uint8_t set_df)
 static void
 handle_upcall(struct socket *sock, void *arg, int flgs)
 {
+	int events;
+
 	fuzzer_printf("handle_upcall()\n");
-	int events = usrsctp_get_events(sock);
+	events = usrsctp_get_events(sock);
 
 	while (events & SCTP_EVENT_READ) {
 		struct sctp_recvv_rn rn;
@@ -314,10 +316,6 @@ LLVMFuzzerTestOneInput(const uint8_t* data, size_t data_size)
 #endif // defined(FUZZ_STREAM_RESET)
 
 #if defined(FUZZ_INTERLEAVING)
-#if !defined(SCTP_INTERLEAVING_SUPPORTED)
-#define SCTP_INTERLEAVING_SUPPORTED 0x00001206
-#endif // !defined(SCTP_INTERLEAVING_SUPPORTED)
-
 	if (data[0] & FUZZ_B_I_DATA_SUPPORT) {
 		optval = 2;
 		result = usrsctp_setsockopt(socket_client, IPPROTO_SCTP, SCTP_FRAGMENT_INTERLEAVE, &optval, sizeof(optval));

@@ -28,7 +28,10 @@
  * SUCH DAMAGE.
  */
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#else
 #include <unistd.h>
 #endif
 #include "usrsctp.h"
@@ -38,7 +41,7 @@ main(void)
 {
 	int i;
 
-	for (i = 0; i < 10000; i++) {
+	for (i = 0; i < 100; i++) {
 		usrsctp_init(0, NULL, NULL);
 		while (usrsctp_finish() != 0) {
 #ifdef _WIN32

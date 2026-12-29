@@ -1,0 +1,24 @@
+# The shared library exports internal implementation helpers as ELF globals.
+# Public API functions are declared in usrsctplib/usrsctp.h and use usrsctp_ names.
+# Keep those public symbols visible to abidiff; suppress only the internal helpers
+# identified by the initial baseline comparison.
+
+[suppress_function]
+label = Internal SCTP implementation functions
+name_regexp = ^sctp.*$
+
+[suppress_function]
+label = Internal mbuf helpers
+name_regexp = ^m_.*$
+
+[suppress_function]
+label = Internal socket reference helpers
+name_regexp = ^sotryref(_callback)?$
+
+[suppress_function]
+label = Internal socket I/O helper
+name = uiomove
+
+[suppress_variable]
+label = Internal SCTP base information
+name = system_base_info

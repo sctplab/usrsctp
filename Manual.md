@@ -4,10 +4,10 @@ SCTP is a message oriented, reliable transport protocol with direct support for 
 
 Like TCP, SCTP provides reliable, connection oriented data delivery with congestion control. Unlike TCP, SCTP also provides message boundary preservation, ordered and unordered message delivery, multi-streaming and multi-homing. Detection of data corruption, loss of data and duplication of data is achieved by using checksums and sequence numbers. A selective retransmission mechanism is applied to correct loss or corruption of data.
 
-In this manual the socket API for the SCTP User-land implementation will be described.  It is based on [RFC 6458](https://tools.ietf.org/html/rfc6458). The main focus of this document is on pointing out the differences to the SCTP Sockets API. For all aspects of the sockets API that are not mentioned in this document, please refer to [RFC 6458](https://tools.ietf.org/html/rfc6458). Questions about SCTP itself can hopefully be answered by [RFC 4960](https://tools.ietf.org/html/rfc4960).
+In this manual the socket API for the SCTP User-land implementation will be described.  It is based on [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458). The main focus of this document is on pointing out the differences to the SCTP Sockets API. For all aspects of the sockets API that are not mentioned in this document, please refer to [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458). Questions about SCTP itself can hopefully be answered by [RFC 9260](https://www.rfc-editor.org/rfc/rfc9260).
 
 ## Getting Started
-The user-land stack has been tested on FreeBSD 10.0, OpenBSD 7.0, Ubuntu 11.10, Windows 7, Mac OS X 10.6, and Mac OS X 10.7. The current version of the user-land stack is provided on [github](https://github.com/sctplab/usrsctp). Download the tarball and untar it in a folder of your choice. The tarball contains all the sources to build the libusrsctp, which has to be linked to the object file of an example program. In addition there are two applications in the folder `programs` that can be built and run.
+The current source code is maintained on [GitHub](https://github.com/sctplab/usrsctp). The release-candidate CI builds or tests Linux, macOS, Windows, FreeBSD, NetBSD, OpenBSD, DragonFlyBSD, QNX 8.0, OpenIndiana, GNU Hurd, Apple SDK targets (iOS, tvOS, and watchOS), and Raspberry Pi OS on ARMv7. These are CI-tested configurations, not a guarantee that every feature is runtime-tested or production-qualified on every target; see [PLATFORMS.md](PLATFORMS.md) for details. Download and unpack the source archive, or clone the repository. The source includes the library and example programs in `programs`.
 
 ### Building the Library and the Applications
 #### Unix-like Operating Systems
@@ -36,11 +36,22 @@ Create a directory outside the `usrsctp` directory, enter it and generate files 
     $ cmake <path-to-usrsctp-sources>
     $ cmake --build .
 
-By default CMake generates a DEBUG build with verbose output.
+By default the CMake build enables debug information and example/test programs. The main options include `sctp_inet` and `sctp_inet6` (IPv4/IPv6), `sctp_invariants` (additional runtime checks), `sctp_process_level_locks`, `sctp_build_shared_lib`, `sctp_build_programs`, `sctp_sanitizer_address`, `sctp_sanitizer_memory`, and `sctp_build_fuzzer`. For example, configure with `-Dsctp_process_level_locks=1` when running the synchronous AF_CONN reentrancy regression.
+
+#### Meson
+
+Meson builds are also supported and are exercised in Linux CI. From the source directory run:
+
+    $ meson setup build-meson
+    $ meson compile -C build-meson
+
+Meson options include `sctp_invariants`, `sctp_debug`, `sctp_inet`, `sctp_inet6`, and `sctp_build_programs`. Meson's current test registration is narrower than the CMake/CTest regression suite.
 
 ### Running the Test Programs
 
-Several test programs are included, including a discard server and a client. You can run both to send data from the client to the server. The client reads data from stdin and sends them to the server, which prints the message in the terminal and discards it. The sources of the server are also provided [here](https://github.com/sctplab/usrsctp/blob/master/programs/discard_server.c) and those of the client [here](https://github.com/sctplab/usrsctp/blob/master/programs/client.c).
+Several test programs are included, including a discard server and a client. You can run both to send data from the client to the server. The client reads data from stdin and sends them to the server, which prints the message in the terminal and discards it. The sources of the server are also provided [here](programs/discard_server.c) and those of the client [here](programs/client.c).
+
+For the CMake regression suite, configure and build with CMake, then run `ctest --test-dir build --output-on-failure`. The registered suite includes smoke, callback, socket-close, FORWARD-TSN, and partial-delivery regressions where supported by the host. Some tests are POSIX-only; synchronous AF_CONN reentrancy should be configured with process-level locking enabled. See [PLATFORMS.md](PLATFORMS.md) for the CI coverage boundaries.
 
 ### Using UDP Encapsulation
 
@@ -82,7 +93,9 @@ To send data over SCTP directly you might need root privileges because raw socke
 
 Instead of asking constantly for new data, a callback API can be used that is triggered by SCTP. A callback function has to be registered that will be called whenever data is ready to be delivered to the application.
 
-The `discard_server` has a flag to switch between the two modi. If  `use_cb` is set to 1, the callback API will be used. To change the setting, just set the flag and compile the program again.
+The `discard_server` has a flag to switch between the two modes. If `use_cb` is set to 1, the callback API will be used. To change the setting, set the flag and rebuild the program.
+
+Receive callbacks are queued and dispatched outside the critical SCTP processing path; queued callbacks for a socket are serialized. The implementation protects socket and association lifetime while callbacks are pending or executing and suppresses queued receive callbacks after close. Applications must still coordinate their own application state and must not assume that closing a socket cancels a callback that is already executing. Callback reentrancy and close behaviour are covered by regression tests; consult the examples and public header for the exact callback signatures and ownership rules.
 
 
 ## Basic Operations
@@ -134,12 +147,12 @@ usrsctp_socket(int domain,
                void *ulp_info)
 ```
 
-The arguments taken from [RFC 6458](https://tools.ietf.org/html/rfc6458) are:
+The arguments taken from [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458) are:
 
 * domain: PF_INET or PF_INET6 can be used.
 * type: In case of a one-to-many style socket it is SOCK_SEQPACKET, in case of a one-to-one style
 socket it is SOCK_STREAM. For an explanation of the differences between the socket types please
-refer to [RFC 6458](https://tools.ietf.org/html/rfc6458).
+refer to [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458).
 * protocol: Set IPPROTO_SCTP.
 
 In usrsctp, a callback API can be used.
@@ -162,7 +175,7 @@ Thus the only difference is the absence of a return code.
 ## Same Functionality as RFC 6458
 
 The following functions have the same functionality as their kernel pendants. There prototypes
-are described in the following subsections. For a detailed description please refer to [RFC 6458](https://tools.ietf.org/html/rfc6458).
+are described in the following subsections. For a detailed description please refer to [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458).
 
 ### usrsctp_bind()
 
@@ -238,7 +251,7 @@ usrsctp_shutdown(struct socket *so, int how)
 `usrsctp_shutdown()` returns 0 on success and -1 in case of an error.
 
 ## Sending and Receiving Data
-Since the publication of [RFC 6458](https://tools.ietf.org/html/rfc6458) there is only one function for sending and one for receiving
+Since the publication of [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458) there is only one function for sending and one for receiving
 that is not deprecated. Therefore, only these two are described here.
 
 ### usrsctp_sendv()
@@ -261,14 +274,14 @@ usrsctp_sendv(struct socket *so,
 * len: Length of the data.
 * addrs: In this version of usrsctp at most one destination address is supported. In the case of a connected socket, the parameter `addrs` can be set to NULL.
 * addrcnt: Number of addresses. As at most one address is supported, addrcnt is 0 if addrs is NULL and 1 otherwise.
-* info: Additional information for a message is stored in `void *info`. The data types `struct sctp_sndinfo`, `struct sctp_prinfo`, and `struct sctp_sendv_spa` are supported as defined in [RFC 6458](https://tools.ietf.org/html/rfc6458). Support for `struct sctp_authinfo` is not implemented yet, therefore, errno is set EINVAL and -1 will be returned, if it is used.
+* info: Additional information for a message is stored in `void *info`. The data types `struct sctp_sndinfo`, `struct sctp_prinfo`, and `struct sctp_sendv_spa` are supported as defined in [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458). Support for `struct sctp_authinfo` is not implemented yet, therefore, errno is set EINVAL and -1 will be returned, if it is used.
 * infolen: Length of info in bytes.
 * infotype: Identifies the type of the information provided in info. Possible values are
   * SCTP_SENDV_NOINFO
   * SCTP_SENDV_SNDINFO
   * SCTP_SENDV_PRINFO
-  * SCTP_SENDV_SPA (For additional information please refer to [RFC 6458](https://tools.ietf.org/html/rfc6458).)
-* flags: Flags as described in [RFC 6458](https://tools.ietf.org/html/rfc6458).
+  * SCTP_SENDV_SPA (For additional information please refer to [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458).)
+* flags: Flags as described in [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458).
 
 `usrsctp_sendv()` returns the number of bytes sent, or -1 if an error occurred.  The variable errno is then set appropriately.
 
@@ -292,20 +305,20 @@ usrsctp_recvv(struct socket *so,
 * len: Length of the buffer in bytes.
 * from: A pointer to an address to be filled with the sender of the received message's address.
 * fromlen: An in/out parameter describing the from length.
-* info: A pointer to the buffer to hold the attributes of the received message.  The structure type of info is determined by the infotype parameter. The attributes returned in `info` have to be handled in the same way as specified in [RFC 6458](https://tools.ietf.org/html/rfc6458).
+* info: A pointer to the buffer to hold the attributes of the received message.  The structure type of info is determined by the infotype parameter. The attributes returned in `info` have to be handled in the same way as specified in [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458).
 * infolen:  An in/out parameter describing the size of the info buffer.
 * infotype:  On return, `*infotype` is set to the type of the info buffer.  The current defined values are
   * SCTP_RECVV_NOINFO
   * SCTP_RECVV_RCVINFO
   * SCTP_RECVV_NXTINFO
-  * SCTP_RECVV_RN (A detailed description is given in [RFC 6458](https://tools.ietf.org/html/rfc6458))
+  * SCTP_RECVV_RN (A detailed description is given in [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458))
 * flags: A pointer to an integer to be filled with any message flags (e.g., `MSG_NOTIFICATION`).  Note that this field is an in/out parameter.  Options for the receive may also be passed into the value (e.g., `MSG_EOR`).  Returning from the call, the flags' value will differ from its original value.
 
 `usrsctp_recvv()` returns the number of bytes received, or -1 if an error occurred.  The variable errno is then set appropriately.
 
 ## Socket Options
 Socket options are used to change the default behavior of socket calls.
-Their behavior is specified in [RFC 6458](https://tools.ietf.org/html/rfc6458). The functions to get or set them are
+Their behavior is specified in [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458). The functions to get or set them are
 
 ```c
 int
@@ -376,7 +389,7 @@ SCTP_RESET_STREAMS | struct sctp_reset_streams | w
 SCTP_RESET_ASSOC | struct sctp_assoc_t | w
 SCTP_ADD_STREAMS | struct sctp_add_streams | w
 
-Further usage details are described in [RFC 6458](https://tools.ietf.org/html/rfc6458), [RFC 6525](https://tools.ietf.org/html/rfc6525), and [RFC 6951](https://tools.ietf.org/html/rfc6951).
+Further usage details are described in [RFC 6458](https://www.rfc-editor.org/rfc/rfc6458), [RFC 6525](https://www.rfc-editor.org/rfc/rfc6525), and [RFC 6951](https://www.rfc-editor.org/rfc/rfc6951).
 
 ## Sysctl variables
 
@@ -417,7 +430,6 @@ This parameters tunes the maximum number of cached resources in an association. 
 Data is stored in mbufs. Several mbufs can be chained together. The maximum number of small mbufs in a chain can be set with this parameter, before an mbuf cluset is used. The default is 5.
 
 #### usrsctp_sysctl_set_sctp_add_more_threshold()
-TBD
 This parameter configures the threshold below which more space should be added to a socket send buffer. The default value is 1452 bytes.
 
 
@@ -448,15 +460,12 @@ Set the default time between two heartbeats. The default is 30,000ms.
 If a SHUTDOWN is not answered with a SHUTDOWN-ACK while the shutdown guard timer is still running, the association will be aborted after the default of 180secs.
 
 #### usrsctp_sysctl_set_sctp_pmtu_raise_time_default()
-TBD
 To set the size of the packets to the highest value possible, the maximum transfer unit (MTU) of the complete path has to be known. The default time interval for the path mtu discovery is 600secs.
 
 #### usrsctp_sysctl_set_sctp_secret_lifetime_default()
-TBD
 The default secret lifetime of a server is 3600secs.
 
 #### usrsctp_sysctl_set_sctp_vtag_time_wait()
-TBD
 Vtag time wait time, 0 disables it. Default: 60secs
 
 
@@ -476,11 +485,9 @@ This parameter sets the maximum number of path failures before the association i
 The parameter configures how many times an unlucky chunk can be retransmitted before the association aborts. The default is set to 30.
 
 #### usrsctp_sysctl_set_sctp_path_pf_threshold()
-TBD
 Default potentially failed threshold. Default: 65535		
 
 #### usrsctp_sysctl_set_sctp_abort_if_one_2_one_hits_limit()
-TBD
 When one-2-one hits qlimit abort. Default: 0
 
 
@@ -492,7 +499,6 @@ The SACK frequency defines the number of packets that are awaited, before a SACK
 As a SACK (Selective Acknowledgment) is sent after every other packet, a timer is set to send a SACK in case another packet does not arrive in due time. The default value for this timer is 200ms.
 
 #### usrsctp_sysctl_set_sctp_strict_sacks()
-TBD
 This is a flag to turn the controlling of the coherence of SACKs on or off. The default value is 1 (on).
 
 #### usrsctp_sysctl_set_sctp_nr_sack_on_off()
@@ -502,7 +508,6 @@ If a slow hosts receives data on a lossy link it is possible that its receiver w
 In some cases it is not desirable to wait for the SACK timer to expire before a SACK is sent. In these cases a bit called SACK-IMMEDIATELY (see [draft-tuexen-tsvwg-sctp-sack-immediately-09](https://tools.ietf.org/html/draft-tuexen-tsvwg-sctp-sack-immediately-09)) can be set to provoke the instant sending of a SACK. The default is to turn it off.
 
 #### usrsctp_sysctl_set_sctp_L2_abc_variable()
-TBD
 SCTP ABC max increase per SACK (L). Default: 2
 
 ## Change Max Burst
@@ -529,15 +534,12 @@ In order to keep track of the peer's advertised receiver window, the sender calc
 This parameter sets the maximum number of chunks that can be queued per association. The default value is 512.
 
 #### usrsctp_sysctl_set_sctp_min_split_point()
-TBD
 The minimum size when splitting a chunk is 2904 bytes by default.
 
 #### usrsctp_sysctl_set_sctp_chunkscale()
-TBD
 This parameter can be tuned for scaling of number of chunks and messages. The default is10.
 
 #### usrsctp_sysctl_set_sctp_min_residual()
-TBD
 This parameter configures the minimum size of the residual data chunk in the second part of the split. The default is 1452.
 
 
@@ -545,15 +547,12 @@ This parameter configures the minimum size of the residual data chunk in the sec
 The calculation of the round trip time (RTT) depends on several parameters.
 
 #### usrsctp_sysctl_set_sctp_rttvar_bw()
-TBD
 Shift amount for bw smoothing on rtt calc. Default: 4
 
 #### usrsctp_sysctl_set_sctp_rttvar_rtt()
-TBD
 Shift amount for rtt smoothing on rtt calc. Default: 5
 
 #### usrsctp_sysctl_set_sctp_rttvar_eqret()
-TBD
 What to return when rtt and bw are unchanged. Default: 0
 
 
@@ -564,22 +563,20 @@ The congestion control should protect the network against fast senders.
 Explicit congestion notifications are turned on by default.
 
 #### usrsctp_sysctl_set_sctp_default_cc_module()
-This parameter sets the default algorithm for the congestion control. Default is 0, i.e. the one specified in [RFC 4960](https://tools.ietf.org/html/rfc4960).
+This parameter sets the default algorithm for the congestion control. Default is 0, i.e. the one specified in [RFC 9260](https://www.rfc-editor.org/rfc/rfc9260).
 
 #### usrsctp_sysctl_set_sctp_initial_cwnd()
 Set the initial congestion window in MTUs. The default is 3.
 
 #### usrsctp_sysctl_set_sctp_use_dccc_ecn()
-TBD
 Enable for RTCC CC datacenter ECN. Default: 1
 
 #### usrsctp_sysctl_set_sctp_steady_step()
-TBD
 How many the sames it takes to try step down of cwnd. Default: 20
 
 
 ## Configure AUTH and ADD-IP
-An important extension of SCTP is the dynamic address reconfiguration (see [RFC 5061](https://tools.ietf.org/html/rfc5061)), also known as ADD-IP, which allows the changing of addresses during the lifetime of an association. For this feature the AUTH extension (see [RFC 4895](https://tools.ietf.org/html/rfc4895)) is necessary.
+An important extension of SCTP is the dynamic address reconfiguration (see [RFC 5061](https://www.rfc-editor.org/rfc/rfc5061)), also known as ADD-IP, which allows the changing of addresses during the lifetime of an association. For this feature the AUTH extension (see [RFC 4895](https://www.rfc-editor.org/rfc/rfc4895)) is necessary.
 
 #### usrsctp_sysctl_set_sctp_auto_asconf()
 If SCTP Auto-ASCONF is enabled, the peer is informed automatically when a new address
@@ -623,12 +620,10 @@ Set the SCTP/UDP tunneling port. Default: 9899
 
 ## SCTP Mobility
 #### usrsctp_sysctl_set_sctp_mobility_base()
-TBD
 Enable SCTP base mobility. Default: 0
 
 
 #### usrsctp_sysctl_set_sctp_mobility_fasthandoff()
-TBD
 Enable SCTP fast handoff. default: 0
 
 
@@ -643,7 +638,6 @@ The peer is notified about the number of outgoing streams in the INIT or INIT-AC
 Determines whether SCTP should respond to the drain calls. Default: 1		
 
 #### usrsctp_sysctl_set_sctp_strict_data_order()
-TBD
 Enforce strict data ordering, abort if control inside data. Default: 0
 
 #### usrsctp_sysctl_set_sctp_default_ss_module()
@@ -656,11 +650,9 @@ Set the default stream scheduling module. Implemented modules are:
 * SCTP_SS_FIRST_COME
 
 #### usrsctp_sysctl_set_sctp_default_frag_interleave()
-TBD
 Default fragment interleave level. Default: 1
 
 #### usrsctp_sysctl_set_sctp_blackhole()
-TBD
 Enable SCTP blackholing. Default: 0
 
 #### usrsctp_sysctl_set_sctp_logging_level()
@@ -745,7 +737,7 @@ sctp_debug_on | Turns debug output on or off. | 0
 
 ## Examples
 
-See https://github.com/sctplab/usrsctp/tree/master/programs
+See [the programs directory](programs/).
 
 
 ## References
@@ -753,34 +745,34 @@ See https://github.com/sctplab/usrsctp/tree/master/programs
 #### SCTP
 R. Stewart:</br>
 `Stream Control Transmission Protocol`.</br>
-[RFC 4960](https://tools.ietf.org/html/rfc4960), September 2007.
+[RFC 9260](https://www.rfc-editor.org/rfc/rfc9260), September 2007.
 
 #### auth
 M. Tüxen, R. Stewart, P. Lei, and E. Rescorla:</br>
 `Authenticated Chunks for the Stream Control Transmission Protocol (SCTP)`.</br>
-[RFC 4895](https://tools.ietf.org/html/rfc4895), August 2007.
+[RFC 4895](https://www.rfc-editor.org/rfc/rfc4895), August 2007.
 
 #### addip
 R. Stewart, Q. Xie, M. Tüxen, S. Maruyama, and M. Kozuka:</br>
 `Stream Control Transmission Protocol (SCTP) Dynamic Address Reconfiguration`.</br>
-[RFC 5061](https://tools.ietf.org/html/rfc5061), September 2007.
+[RFC 5061](https://www.rfc-editor.org/rfc/rfc5061), September 2007.
 
 #### socketAPI
 R. Stewart, M. Tüxen, K. Poon, and V. Yasevich:</br>
 `Sockets API Extensions for the Stream Control Transmission Protocol (SCTP)`.</br>
-[RFC 6458](https://tools.ietf.org/html/rfc6458), Dezember 2011.
+[RFC 6458](https://www.rfc-editor.org/rfc/rfc6458), Dezember 2011.
 
 #### streamReset
 R. Stewart, M. Tüxen, and P. Lei:</br>
 `Stream Control Transmission Protocol (SCTP) Stream Reconfiguration`.</br>
-[RFC 6525](https://tools.ietf.org/html/rfc6525), February 2012.
+[RFC 6525](https://www.rfc-editor.org/rfc/rfc6525), February 2012.
 
 #### udpencaps
 M. Tüxen and R. Stewart</br>
 `UDP Encapsulation of Stream Control Transmission Protocol (SCTP) Packets for End-Host to End-Host Communication`</br>
-[RFC 6951](https://tools.ietf.org/html/rfc6951), May 2013.
+[RFC 6951](https://www.rfc-editor.org/rfc/rfc6951), May 2013.
 
 #### sack-imm
 M. Tüxen, I. Rüngeler, and R. Stewart:</br>
 `SACK-IMMEDIATELY Extension for the Stream Control Transmission Protocol`</br>
-[RFC 7053](https://tools.ietf.org/html/rfc7053), November 2013.
+[RFC 7053](https://www.rfc-editor.org/rfc/rfc7053), November 2013.

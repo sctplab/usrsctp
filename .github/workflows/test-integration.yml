@@ -1,0 +1,221 @@
+name: SCTP integration tests
+
+on:
+  push:
+    branches: [master, 'release/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: sctp-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debian:
+    name: Debian 14 (Forky) - CTest local integration test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build and test CMake feature matrix in Debian Forky
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+            sh .github/scripts/cmake-feature-matrix.sh integration standard-6 make
+          '
+
+  ubuntu:
+    name: Ubuntu 24.04 - CTest local integration test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
+      - run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 make
+
+  macos:
+    name: macOS - CTest local integration test
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: brew install cmake make
+      - run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
+
+  freebsd:
+    name: FreeBSD 15 - CTest local integration test
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
+        with:
+          release: "15"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg install -y cmake gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
+
+  netbsd:
+    name: NetBSD 10 - CTest local integration test
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d
+        with:
+          release: "10"
+          cpu: 2
+          disable-cache: true
+          sync: scp
+          prepare: |
+            set -ex
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin${PATH:+:${PATH}}"
+            export PKG_PATH="https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q2/All/"
+            /usr/sbin/pkg_add -u cmake gmake
+          run: |
+            set -eux
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
+
+  openbsd:
+    name: OpenBSD 7.8 - CTest local integration test
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
+        with:
+          release: "7.8"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg_add cmake gmake
+          run: |
+            set -eux
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
+
+  dragonflybsd:
+    name: DragonFlyBSD 6 - CTest local integration test
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2
+        with:
+          release: "6"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg install -y cmake gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
+
+  raspbian-arm:
+    name: Raspberry Pi OS ARMv7 - CTest local integration test
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: pguyot/arm-runner-action@e1773de1ed6eb61848f5693de824d836f0b0ea25
+        with:
+          base_image: raspios_lite:latest
+          cpu: cortex-a7
+          cpu_info: cpuinfo/raspberrypi_3b
+          optimize_image: false
+          commands: |
+            set -eux
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh integration standard-6 make
+
+  openindiana:
+    name: OpenIndiana - CTest local integration test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/openindiana-vm@b0669479e0325a25198dc7ed2a4b6089e98f91b3
+        with:
+          release: "202604-build"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
+
+  solaris:
+    name: Solaris 11.4 - CTest local integration test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7
+        with:
+          release: "11.4-gcc"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: sh .github/scripts/cmake-feature-matrix.sh integration standard-6 gmake
+
+  windows-msvc:
+    name: Windows - MSVC local integration tests (x64/x86)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Configure MSVC x64
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - name: Build and run x64 integration tests
+        shell: pwsh
+        run: |
+          cmake -S . -B build-msvc-x64-integration -A x64 -DCMAKE_BUILD_TYPE=Debug -Dsctp_debug=ON -Dsctp_inet=ON -Dsctp_inet6=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-msvc-x64-integration --config Debug --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build-msvc-x64-integration -C Debug --output-on-failure -L integration
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure MSVC x86
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x86
+      - name: Build and run x86 integration tests
+        shell: pwsh
+        run: |
+          cmake -S . -B build-msvc-x86-integration -A Win32 -DCMAKE_BUILD_TYPE=Debug -Dsctp_debug=ON -Dsctp_inet=ON -Dsctp_inet6=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-msvc-x86-integration --config Debug --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build-msvc-x86-integration -C Debug --output-on-failure -L integration
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  windows-mingw:
+    name: Windows - MinGW local integration tests (x64/x86)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Setup MinGW toolchains
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-i686-gcc mingw-w64-i686-cmake ninja
+      - name: Build and run MinGW x64 integration tests
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-mingw-x64-integration -G Ninja -DCMAKE_BUILD_TYPE=Debug -Dsctp_debug=ON -Dsctp_inet=ON -Dsctp_inet6=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          cmake --build build-mingw-x64-integration --parallel 2
+          ctest --test-dir build-mingw-x64-integration --output-on-failure -L integration
+      - name: Build and run MinGW x86 integration tests
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          export PATH="/mingw32/bin:/ucrt64/bin:/usr/bin:$PATH"
+          cmake -S . -B build-mingw-x86-integration -G Ninja -DCMAKE_C_COMPILER=/mingw32/bin/gcc.exe -DCMAKE_AR=/mingw32/bin/ar.exe -DCMAKE_RANLIB=/mingw32/bin/ranlib.exe -DCMAKE_BUILD_TYPE=Debug -Dsctp_debug=ON -Dsctp_inet=ON -Dsctp_inet6=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          cmake --build build-mingw-x86-integration --parallel 2
+          ctest --test-dir build-mingw-x86-integration --output-on-failure -L integration
+

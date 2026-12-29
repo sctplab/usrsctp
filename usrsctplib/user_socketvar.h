@@ -43,7 +43,11 @@
 /* #include <sys/_mutex.h> was 0 byte file */
 /* #include <sys/_sx.h> */ /*__Userspace__ alternative?*/
 #if !defined(__DragonFly__) && !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(_WIN32) && !defined(__native_client__)
+#ifdef __SWITCH__
+#include <sys/_iovec.h>
+#else
 #include <sys/uio.h>
+#endif
 #endif
 #define SOCK_MAXADDRLEN 255
 #if !defined(MSG_NOTIFICATION)
@@ -58,18 +62,17 @@
 #define UIO_MAXIOV 1024
 #define ERESTART (-1)
 #endif
-
-#if !defined(__APPLE__) && !defined(__NetBSD__) && !defined(__OpenBSD__)
-enum	uio_rw { UIO_READ, UIO_WRITE };
+#if defined(__GNU__) && !defined(UIO_MAXIOV)
+#define UIO_MAXIOV 1024
 #endif
 
-#if !defined(__NetBSD__) && !defined(__OpenBSD__)
-/* Segment flag values. */
-enum uio_seg {
-	UIO_USERSPACE,		/* from user data space */
-	UIO_SYSSPACE		/* from system space */
+enum sctp_uio_rw { SCTP_UIO_READ, SCTP_UIO_WRITE };
+
+/* Segment flag values used by the userspace socket emulation. */
+enum sctp_uio_seg {
+	SCTP_UIO_USERSPACE,
+	SCTP_UIO_SYSSPACE
 };
-#endif
 
 struct proc {
 	int stub; /* struct proc is a dummy for __Userspace__ */
@@ -82,14 +85,15 @@ MALLOC_DECLARE(M_SONAME);
 /* __Userspace__ Are these all the fields we need?
  * Removing struct thread *uio_td;    owner field
 */
-struct uio {
-	struct	iovec *uio_iov;		/* scatter/gather list */
-	int		uio_iovcnt;		/* length of scatter/gather list */
-	off_t	uio_offset;		/* offset in target object */
-	ssize_t 	uio_resid;		/* remaining bytes to process */
-	enum	uio_seg uio_segflg;	/* address space */
-	enum	uio_rw uio_rw;		/* operation */
+struct sctp_uio {
+	struct iovec *sctp_uio_iov;		/* scatter/gather list */
+	int		sctp_uio_iovcnt;		/* length of scatter/gather list */
+	off_t	sctp_uio_offset;		/* offset in target object */
+	ssize_t 	sctp_uio_resid;		/* remaining bytes to process */
+	enum sctp_uio_seg sctp_uio_segflg;	/* address space */
+	enum sctp_uio_rw sctp_uio_rw;		/* operation */
 };
+typedef struct sctp_uio sctp_uio_t;
 
 
 /* __Userspace__ */
@@ -126,6 +130,8 @@ enum sigType {
  */
 struct socket {
 	int	so_count;		/* (b) reference count */
+	int	so_app_ref;		/* (b) application owns one socket reference */
+	int	so_abort_started;	/* (b) soabort() has started */
 	short	so_type;		/* (a) generic type, see socket.h */
 	short	so_options;		/* from socket call, see socket.h */
 	short	so_linger;		/* time to linger while closing */
@@ -155,7 +161,7 @@ struct socket {
 	short	so_timeo;		/* (g) connection timeout */
 	userland_cond_t timeo_cond;      /* timeo_cond condition variable being used in wakeup */
 
-	u_short	so_error;		/* (f) error affecting connection */
+	int	so_error;		/* (f) error affecting connection */
 	struct	sigio *so_sigio;	/* [sg] information for async I/O or
 					   out of band data (SIGURG) */
 	u_long	so_oobmark;		/* (c) chars to oob mark */
@@ -390,10 +396,13 @@ extern userland_cond_t accept_cond;
 void	soisconnecting(struct socket *so);
 void	soisdisconnecting(struct socket *so);
 void	soisconnected(struct socket *so);
+struct sctp_inpcb;
 struct socket * sonewconn(struct socket *head, int connstatus);
 void	socantrcvmore(struct socket *so);
 void	socantsendmore(struct socket *so);
 void	sofree(struct socket *so);
+int	sotryref(struct socket *so);
+int	sotryref_callback(struct socket *so, struct sctp_inpcb *inp);
 
 
 
@@ -474,12 +483,14 @@ extern int sctp6_attach(struct socket *so, int proto, uint32_t vrf_id);
 extern int sctp_abort(struct socket *so);
 extern int sctp6_abort(struct socket *so);
 extern void sctp_close(struct socket *so);
+extern int sotryref(struct socket *so);
+int sotryref_callback(struct socket *so, struct sctp_inpcb *inp);
 extern int soaccept(struct socket *so, struct sockaddr **nam);
 extern int solisten(struct socket *so, int backlog);
 extern int  soreserve(struct socket *so, u_long sndcc, u_long rcvcc);
 extern void sowakeup(struct socket *so, struct sockbuf *sb);
 extern void wakeup(void *ident, struct socket *so); /*__Userspace__ */
-extern int uiomove(void *cp, int n, struct uio *uio);
+extern int uiomove(void *cp, int n, sctp_uio_t *uio);
 extern int sbwait(struct sockbuf *sb);
 extern int sodisconnect(struct socket *so);
 extern int soconnect(struct socket *so, struct sockaddr *nam);

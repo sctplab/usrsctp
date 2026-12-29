@@ -31,7 +31,10 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#else
 #include <unistd.h>
 #endif
 #include <usrsctp.h>

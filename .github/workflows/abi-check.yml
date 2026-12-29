@@ -1,0 +1,130 @@
+name: ABI check
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: abi-check-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  abi-diff:
+    name: Linux x86_64 - ABI diff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BASELINE_REF: 0.9.5.0
+
+    steps:
+      - name: Check out fixed baseline release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sctplab/usrsctp
+          ref: ${{ env.BASELINE_REF }}
+          path: source-old
+          fetch-depth: 1
+
+      - name: Check out candidate revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: source-new
+          fetch-depth: 1
+
+      - name: Install libabigail
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential cmake abigail-tools
+
+      - name: Record baseline and candidate revisions
+        shell: bash
+        run: |
+          old_sha="$(git -C source-old rev-parse HEAD)"
+          new_sha="$(git -C source-new rev-parse HEAD)"
+          {
+            echo "## ABI check"
+            echo
+            echo "- Baseline: ${BASELINE_REF} (${old_sha})"
+            echo "- Candidate: ${new_sha}"
+            echo "- Comparison: libabigail abidiff"
+            echo "- Public symbols: usrsctp_ namespace"
+            echo "- Platform: Ubuntu 24.04, x86_64, GCC"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build and install baseline and candidate libraries
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          build_one() {
+            local source_dir="$1"
+            local build_dir="$2"
+            local install_dir="$3"
+
+            cmake -S "$source_dir" -B "$build_dir" \
+              -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_C_FLAGS="-g -O0" \
+              -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+              -DCMAKE_INSTALL_PREFIX="$install_dir" \
+              -Dsctp_build_shared_lib=ON \
+              -Dsctp_build_programs=OFF \
+              -Dsctp_build_fuzzer=OFF \
+              -Dsctp_werror=OFF
+
+            cmake --build "$build_dir" --parallel "$(nproc)"
+            cmake --install "$build_dir"
+          }
+
+          build_one source-old build-old "$GITHUB_WORKSPACE/install-old"
+          build_one source-new build-new "$GITHUB_WORKSPACE/install-new"
+
+      - name: Run abidiff
+        id: abidiff
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p abi-results
+          old_lib="$(find install-old -type f -name 'libusrsctp.so*' -print -quit)"
+          new_lib="$(find install-new -type f -name 'libusrsctp.so*' -print -quit)"
+          test -n "$old_lib"
+          test -n "$new_lib"
+
+          set +e
+          # Apply the reviewed internal-symbol suppressions; public usrsctp_ API stays visible.
+          abidiff \
+            --headers-dir1 install-old/include \
+            --headers-dir2 install-new/include \
+            --suppressions source-new/.github/abi-suppressions.txt \
+            "$old_lib" "$new_lib" 2>&1 | tee abi-results/abidiff.txt
+          code=${PIPESTATUS[0]}
+          set -e
+
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          # libabigail: bit 1 is an error, bit 2 is a usage error, and bit 8
+          # indicates an incompatible ABI change. Bit 4 alone is a non-incompatible
+          # ABI change and is retained in the report for human review.
+          if (( (code & 1) || (code & 2) || (code & 8) )); then
+            echo "incompatible=true" >> "$GITHUB_OUTPUT"
+            echo "ABI incompatibility detected (abidiff exit code $code)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "incompatible=false" >> "$GITHUB_OUTPUT"
+            echo "No incompatible ABI change detected (abidiff exit code $code)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload ABI comparison report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: usrsctp-abidiff-report
+          path: abi-results/abidiff.txt
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Fail on incompatible ABI change
+        if: steps.abidiff.outputs.incompatible == 'true'
+        run: |
+          echo "abidiff reported an incompatible ABI change against ${BASELINE_REF}."
+          exit 1

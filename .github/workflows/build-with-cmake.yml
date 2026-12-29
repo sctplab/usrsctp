@@ -1,57 +1,376 @@
-name: Build with CMake
+name: CMake build
 
 on:
   push:
-    branches: [ master, github-actions ]
+    branches: [master, 'release/**']
   pull_request:
-    branches: [ master ]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: usrsctp-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-
-    strategy:
-      matrix:
-        platform: [ubuntu-latest, macos-latest, windows-latest]
-        cmake_build_type: [Debug, RelWithDebInfo]
-        sctp_invariants: [ON, OFF]
-        sctp_inet6: [ON, OFF]
-        sctp_inet: [ON, OFF]
-        sctp_debug: [ON, OFF]
-
-    runs-on: ${{ matrix.platform }}
-
+  debian:
+    name: Debian 14 (Forky) - CMake feature matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
-    - uses: actions/checkout@v4
-      with:
-        path: 'usrsctp_source'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix in Debian Forky
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+            sh .github/scripts/cmake-feature-matrix.sh build standard-6 make
+          '
 
-    - name: Prepare dirs
-      shell: bash
-      run: |
-        mkdir -p cmake_build
-        mkdir -p cmake_install
-        
-    - name: Generate CMake project
-      shell: bash
-      run: |
-        cd cmake_build
-        cmake -DCMAKE_BUILD_TYPE=${{ matrix.cmake_build_type }} \
-              -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-              -DCMAKE_VERBOSE_MAKEFILE:BOOL=ON \
-              -Dsctp_debug=${{ matrix.sctp_debug }} \
-              -Dsctp_invariants=${{ matrix.sctp_invariants }} \
-              -Dsctp_inet6=${{ matrix.sctp_inet6 }} \
-              -Dsctp_inet=${{ matrix.sctp_inet }} \
-              -Dsctp_build_programs=ON \
-              -Dsctp_build_fuzzer=OFF \
-              -DCMAKE_INSTALL_PREFIX=${GITHUB_WORKSPACE}/cmake_install \
-              ${GITHUB_WORKSPACE}/usrsctp_source
-        
-    - name: Build and install project
-      shell: bash
-      run: |
-        cmake --build cmake_build \
-              --parallel 2 \
-              --config ${{ matrix.cmake_build_type }} \
-              --target install \
-              --clean-first
+  apple-sdk:
+    name: Apple SDK - iOS, tvOS and watchOS
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: iphoneos
+            target: iOS
+            deployment: "13.0"
+          - sdk: appletvos
+            target: tvOS
+            deployment: "13.0"
+          - sdk: watchos
+            target: watchOS
+            deployment: "6.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Configure Apple SDK build
+        shell: bash
+        run: |
+          sdk_path="$(xcrun --sdk ${{ matrix.sdk }} --show-sdk-path)"
+          cmake -S . -B "build-${{ matrix.sdk }}" -G Xcode \
+            -DCMAKE_SYSTEM_NAME=${{ matrix.target }} \
+            -DCMAKE_OSX_SYSROOT="$sdk_path" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.deployment }} \
+            -Dsctp_build_programs=OFF -Dsctp_werror=ON
+          cmake --build "build-${{ matrix.sdk }}" --config Release --target usrsctp
+
+  qnx:
+    name: QNX 8.0 - GitHub-hosted QEMU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build on QNX 8.0
+        uses: big14way/setup-qnx@b0e7a08b64eb49509f5f0255f0de1f8833e2f43e
+        with:
+          myqnx-user: ${{ secrets.MYQNX_USER }}
+          myqnx-password: ${{ secrets.MYQNX_PASSWORD }}
+          cache-passphrase: ${{ secrets.QNX_CACHE_PASSPHRASE }}
+          accept-qnx-license: ${{ vars.ACCEPT_QNX_LICENSE }}
+          build: |
+            CMAKE_TOOLCHAIN_FILE="$SETUP_QNX_TOOLCHAIN" SCTP_WERROR=ON \
+              sh .github/scripts/cmake-feature-matrix.sh build standard-6 make
+ 
+  freebsd:
+    name: FreeBSD - CMake feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix on FreeBSD
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
+        with:
+          release: "15"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install -y cmake gmake
+          run: |
+            set -eux
+            sh .github/scripts/cmake-feature-matrix.sh build full-32 gmake
+
+  netbsd:
+    name: NetBSD - CMake feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix
+        uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d
+        with:
+          release: "10"
+          cpu: 2
+          disable-cache: true
+          sync: scp
+          prepare: |
+            set -ex
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin${PATH:+:${PATH}}"
+            export PKG_PATH="https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q2/All/"
+            /usr/sbin/pkg_add -u cmake gmake
+          run: |
+            set -eux
+            ulimit -c unlimited
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
+            find . -name 'core' -o -name 'core.*'
+
+  openbsd:
+    name: OpenBSD - CMake feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
+        with:
+          release: "7.8"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg_add cmake gmake
+          run: |
+            set -eux
+            ulimit -c unlimited
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
+            find . -name 'core' -o -name 'core.*'
+
+  dragonflybsd:
+    name: DragonFlyBSD - CMake feature matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix
+        uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2
+        with:
+          release: "6"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install -y cmake gmake
+          run: |
+            set -eux
+            sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
+
+  raspbian-arm:
+    name: Raspberry Pi OS - CMake feature matrix (ARMv7 QEMU)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix on 32-bit Raspberry Pi OS
+        uses: pguyot/arm-runner-action@e1773de1ed6eb61848f5693de824d836f0b0ea25
+        with:
+          base_image: raspios_lite:latest
+          cpu: cortex-a7
+          cpu_info: cpuinfo/raspberrypi_3b
+          optimize_image: false
+          commands: |
+            set -eux
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh build standard-6 make
+
+  openindiana:
+    name: OpenIndiana - CMake feature matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix on OpenIndiana
+        uses: vmactions/openindiana-vm@b0669479e0325a25198dc7ed2a4b6089e98f91b3
+        with:
+          release: "202604-build"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: |
+            set -eux
+            sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake
+
+  gnu-hurd:
+    name: GNU Hurd - CMake feature matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix on GNU Hurd
+        uses: vmactions/hurd-vm@430b769cb10d4019d62abb78fa4c48d29ef51765
+        with:
+          release: "2025"
+          arch: x86_64
+          mem: 4096
+          cpu: 1
+          sync: rsync
+          disable-cache: true
+          prepare: |
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+          run: |
+            set -eux
+            CFLAGS="-D_GNU_SOURCE -pthread" sh .github/scripts/cmake-feature-matrix.sh build standard-6 make
+
+  windows:
+    name: Windows - MSVC, NMake and MinGW build compatibility (x86/x64)
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Configure MSVC x86
+        if: ${{ !cancelled() }}
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x86
+      - name: Build MSVC CMake x86
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cmake -S . -B build-msvc-x86 -A Win32 -DCMAKE_BUILD_TYPE=Debug \
+            -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          cmake --build build-msvc-x86 --config Debug --parallel 2
+
+      - name: Configure NMake x64
+        if: ${{ !cancelled() }}
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - name: Build NMake x64
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Push-Location usrsctplib
+          nmake /f Makefile.nmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location programs
+          nmake /f Makefile.nmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Configure NMake x86
+        if: ${{ !cancelled() }}
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x86
+      - name: Clean NMake x64 outputs
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Push-Location usrsctplib
+          nmake /f Makefile.nmake clean
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location programs
+          nmake /f Makefile.nmake clean
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Get-ChildItem -Path usrsctplib,programs -Recurse -Include *.obj,*.lib,*.exe -File | Remove-Item -Force
+      - name: Build NMake x86
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Push-Location usrsctplib
+          nmake /f Makefile.nmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location programs
+          nmake /f Makefile.nmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Setup MinGW toolchains
+        if: ${{ !cancelled() }}
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-i686-gcc mingw-w64-i686-cmake ninja
+      - name: Build MinGW CMake x64 feature matrix
+        if: ${{ !cancelled() }}
+        shell: msys2 {0}
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: sh .github/scripts/cmake-feature-matrix.sh build standard-6
+      - name: Build MinGW CMake x86 feature matrix
+        if: ${{ !cancelled() }}
+        shell: msys2 {0}
+        env:
+          CMAKE_GENERATOR: Ninja
+          CMAKE_C_COMPILER: /mingw32/bin/gcc.exe
+          CMAKE_AR: /mingw32/bin/ar.exe
+          CMAKE_RANLIB: /mingw32/bin/ranlib.exe
+        run: |
+          export PATH="/mingw32/bin:/ucrt64/bin:/usr/bin:$PATH"
+          sh .github/scripts/cmake-feature-matrix.sh build standard-6
+
+  build:
+    name: ${{ matrix.platform }} - CMake full feature matrix
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        platform: [ubuntu-latest, macos-latest, windows-2022]
+    env:
+      CMAKE_GENERATOR: ${{ matrix.platform == 'windows-2022' && 'Visual Studio 17 2022' || 'Unix Makefiles' }}
+      CMAKE_BUILD_TARGET: install
+      CMAKE_INSTALL_PREFIX: ${{ github.workspace }}/cmake_install
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake full feature matrix
+        shell: bash
+        run: sh .github/scripts/cmake-feature-matrix.sh build full-32
+
+  devkitpro-build:
+    name: DevkitPro - CMake feature matrix
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    timeout-minutes: 180
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build IPv4 library configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVKITPRO=/opt/devkitpro
+          export CMAKE_GENERATOR="Unix Makefiles"
+          export CMAKE_SYSTEM_NAME=Generic
+          export CMAKE_SYSTEM_PROCESSOR=aarch64
+          export CMAKE_C_COMPILER="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc"
+          export CMAKE_AR="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ar"
+          export CMAKE_RANLIB="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ranlib"
+          export CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+          export CMAKE_C_FLAGS_INIT="-Wno-pedantic -D__SWITCH__ -D_DEFAULT_SOURCE=1 -I$DEVKITPRO/libnx/include -march=armv8-a -mtune=cortex-a57 -mtp=soft -fPIE"
+          export SCTP_BUILD_SHARED_LIB=OFF
+          export SCTP_BUILD_PROGRAMS=OFF
+          export SCTP_WERROR=OFF
+          export SCTP_PEDANTIC=OFF
+          export SCTP_USE_MBEDTLS_SHA1=OFF
+          export CMAKE_BUILD_TARGET=usrsctp
+          sh .github/scripts/cmake-feature-matrix.sh build ipv4-2
+
+  solaris:
+    name: Solaris 11.4 - CMake feature matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build CMake feature matrix on Solaris
+        uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7
+        with:
+          release: "11.4-gcc"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: |
+            set -eux
+            sh .github/scripts/cmake-feature-matrix.sh build standard-6 gmake

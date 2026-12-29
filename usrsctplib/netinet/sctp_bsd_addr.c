@@ -180,6 +180,11 @@ sctp_startup_iterator(void)
 	SCTP_ITERATOR_LOCK_INIT();
 	SCTP_IPI_ITERATOR_WQ_INIT();
 	TAILQ_INIT(&sctp_it_ctl.iteratorhead);
+	/*
+	 * A previous sctp_pcb_finish() left SCTP_ITERATOR_MUST_EXIT and SCTP_ITERATOR_EXITED set:
+	 * a thread started with them would exit at once and never run an iterator.
+	 */
+	sctp_it_ctl.iterator_flags = 0;
 #if defined(__Userspace__)
 	if (sctp_userspace_thread_create(&sctp_it_ctl.thread_proc, &sctp_iterator_thread)) {
 		SCTP_PRINTF("ERROR: Creating sctp_iterator_thread failed.\n");
@@ -341,7 +346,9 @@ sctp_init_ifns_for_vrf(int vrfid)
 	}
 	/* Enumerate through each returned adapter and save its information */
 	for (pAdapt = pAdapterAddrs; pAdapt; pAdapt = pAdapt->Next) {
-		if (pAdapt->IfType == IF_TYPE_IEEE80211 || pAdapt->IfType == IF_TYPE_ETHERNET_CSMACD) {
+		if (pAdapt->IfType == IF_TYPE_IEEE80211 ||
+		    pAdapt->IfType == IF_TYPE_ETHERNET_CSMACD ||
+		    pAdapt->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
 			for (pUnicast = pAdapt->FirstUnicastAddress; pUnicast; pUnicast = pUnicast->Next) {
 				if (IN4_ISLINKLOCAL_ADDRESS(&(((struct sockaddr_in *)(pUnicast->Address.lpSockaddr))->sin_addr))) {
 					continue;
@@ -386,7 +393,9 @@ sctp_init_ifns_for_vrf(int vrfid)
 	}
 	/* Enumerate through each returned adapter and save its information */
 	for (pAdapt = pAdapterAddrs; pAdapt; pAdapt = pAdapt->Next) {
-		if (pAdapt->IfType == IF_TYPE_IEEE80211 || pAdapt->IfType == IF_TYPE_ETHERNET_CSMACD) {
+		if (pAdapt->IfType == IF_TYPE_IEEE80211 ||
+		    pAdapt->IfType == IF_TYPE_ETHERNET_CSMACD ||
+		    pAdapt->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
 			for (pUnicast = pAdapt->FirstUnicastAddress; pUnicast; pUnicast = pUnicast->Next) {
 				sctp_ifa = sctp_add_addr_to_vrf(0,
 				                                NULL,
@@ -410,6 +419,9 @@ sctp_init_ifns_for_vrf(int vrfid)
 static void
 sctp_init_ifns_for_vrf(int vrfid)
 {
+#if defined(__SWITCH__)
+	(void)vrfid;
+#else
 #if defined(INET) || defined(INET6)
 	int rc;
 	struct ifaddrs *ifa, *ifas;
@@ -469,6 +481,7 @@ sctp_init_ifns_for_vrf(int vrfid)
 	}
 	freeifaddrs(ifas);
 #endif
+#endif /* __SWITCH__ */
 }
 #endif
 #if defined(__APPLE__) && !defined(__Userspace__)

@@ -1,0 +1,355 @@
+name: CMake tests
+
+on:
+  push:
+    branches: [master, 'release/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: cmake-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debian:
+    name: Debian 14 (Forky) - CTest smoke and regression matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build and test CMake feature matrix in Debian Forky
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+            sh .github/scripts/cmake-feature-matrix.sh test standard-6 make
+          '
+
+  qnx:
+    name: QNX 8.0 - CTest smoke and regression suite (GitHub-hosted QEMU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build and test on QNX 8.0
+        uses: big14way/setup-qnx@b0e7a08b64eb49509f5f0255f0de1f8833e2f43e
+        with:
+          myqnx-user: ${{ secrets.MYQNX_USER }}
+          myqnx-password: ${{ secrets.MYQNX_PASSWORD }}
+          cache-passphrase: ${{ secrets.QNX_CACHE_PASSPHRASE }}
+          accept-qnx-license: ${{ vars.ACCEPT_QNX_LICENSE }}
+          build: |
+            cmake -S . -B build-qnx -DCMAKE_TOOLCHAIN_FILE="$SETUP_QNX_TOOLCHAIN" \
+              -DCMAKE_BUILD_TYPE=Debug \
+              -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_inet=ON -Dsctp_inet6=ON \
+              -Dsctp_build_programs=ON -Dsctp_werror=ON
+            cmake --build build-qnx --parallel 2
+          ctest: build-qnx
+
+  ubuntu:
+    name: Ubuntu 24.04 - CTest smoke and regression matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
+      - name: Build and test Debug feature matrix
+        run: TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test standard-6 make
+      - name: Build and test RelWithDebInfo CTest matrix
+        run: CMAKE_BUILD_TYPE=RelWithDebInfo BUILD_ROOT=build-cmake-relwithdebinfo TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test standard-6 make
+
+  macos:
+    name: macOS - CTest smoke and regression matrix
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: brew install cmake make
+      - name: Build and test Debug feature matrix
+        run: TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test standard-6 gmake
+      - name: Build and test RelWithDebInfo CTest matrix
+        run: CMAKE_BUILD_TYPE=RelWithDebInfo BUILD_ROOT=build-cmake-relwithdebinfo TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test standard-6 gmake
+
+  freebsd:
+    name: FreeBSD 15 - CTest smoke and regression matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
+        with:
+          release: "15"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg install -y cmake gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
+
+  netbsd:
+    name: NetBSD 10 - CTest smoke and regression matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d
+        with:
+          release: "10"
+          cpu: 2
+          disable-cache: true
+          sync: scp
+          prepare: |
+            set -ex
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin${PATH:+:${PATH}}"
+            export PKG_PATH="https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q2/All/"
+            /usr/sbin/pkg_add -u cmake gmake
+          run: |
+            set -eux
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib CFLAGS="-Wno-error=address-of-packed-member" sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
+
+  openbsd:
+    name: OpenBSD 7.8 - CTest smoke and regression matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
+        with:
+          release: "7.8"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg_add cmake gmake
+          run: |
+            set -eux
+            CMAKE_AR=/usr/bin/ar CMAKE_RANLIB=/usr/bin/ranlib sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
+
+  dragonflybsd:
+    name: DragonFlyBSD 6 - CTest smoke and regression matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2
+        with:
+          release: "6"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg install -y cmake gmake
+          run: sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
+
+  raspbian-arm:
+    name: Raspberry Pi OS ARMv7 - CTest smoke and regression matrix
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: pguyot/arm-runner-action@e1773de1ed6eb61848f5693de824d836f0b0ea25
+        with:
+          base_image: raspios_lite:latest
+          cpu: cortex-a7
+          cpu_info: cpuinfo/raspberrypi_3b
+          optimize_image: false
+          commands: |
+            set -eux
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+            CMAKE_BUILD_TYPE=Release CLEAN_BUILD_DIRS=1 sh .github/scripts/cmake-feature-matrix.sh test standard-6 make
+
+  openindiana:
+    name: OpenIndiana - CTest smoke and regression matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/openindiana-vm@b0669479e0325a25198dc7ed2a4b6089e98f91b3
+        with:
+          release: "202604-build"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
+
+  solaris:
+    name: Solaris 11.4 - CTest smoke and regression matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7
+        with:
+          release: "11.4-gcc"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install --accept developer/build/cmake developer/build/gnu-make || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: sh .github/scripts/cmake-feature-matrix.sh test standard-6 gmake
+
+  gnu-hurd:
+    name: GNU Hurd 2025 - CTest smoke and regression matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/hurd-vm@430b769cb10d4019d62abb78fa4c48d29ef51765
+        with:
+          release: "2025"
+          arch: x86_64
+          mem: 4096
+          cpu: 1
+          sync: rsync
+          disable-cache: true
+          prepare: |
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake
+          run: CFLAGS="-D_GNU_SOURCE -pthread" sh .github/scripts/cmake-feature-matrix.sh test standard-6 make
+
+  windows-msvc:
+    name: Windows - MSVC CMake smoke tests
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Configure MSVC x64
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - name: Build and run MSVC x64 CTest smoke matrix
+        shell: pwsh
+        run: |
+          $configs = @(
+            @{ inet='ON'; inet6='ON'; invariants='ON' },
+            @{ inet='ON'; inet6='ON'; invariants='OFF' },
+            @{ inet='ON'; inet6='OFF'; invariants='ON' },
+            @{ inet='ON'; inet6='OFF'; invariants='OFF' },
+            @{ inet='OFF'; inet6='ON'; invariants='ON' },
+            @{ inet='OFF'; inet6='ON'; invariants='OFF' }
+          )
+          foreach ($buildType in @('Debug', 'RelWithDebInfo')) {
+            foreach ($config in $configs) {
+              $dir = "build-msvc-x64-$buildType-$($config.inet)-$($config.inet6)-$($config.invariants)"
+              $debug = if ($buildType -eq 'Debug') { 'ON' } else { 'OFF' }
+              cmake -S . -B $dir -A x64 -DCMAKE_BUILD_TYPE=$buildType -Dsctp_debug=$debug -Dsctp_inet=$config.inet -Dsctp_inet6=$config.inet6 -Dsctp_invariants=$config.invariants -Dsctp_build_programs=ON
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              cmake --build $dir --config $buildType --parallel 2
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              ctest --test-dir $dir -C $buildType --output-on-failure -LE integration
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+      - name: Configure MSVC x86
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x86
+      - name: Build and test MSVC CMake x86 smoke
+        shell: bash
+        run: |
+          cmake -S . -B build-msvc-x86 -A Win32 -DCMAKE_BUILD_TYPE=Debug -Dsctp_debug=ON -Dsctp_invariants=ON -Dsctp_build_programs=ON
+          cmake --build build-msvc-x86 --config Debug --parallel 2
+          ctest --test-dir build-msvc-x86 -C Debug --output-on-failure -LE integration
+
+  windows-mingw:
+    name: Windows - MinGW CMake smoke and regression tests
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Setup MinGW toolchains
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-i686-gcc mingw-w64-i686-cmake ninja
+      - name: Build and test MinGW CMake x64 feature matrix
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF ON OFF"; do
+            read -r inet inet6 invariants <<< "$config"
+            build_dir="build-mingw-x64-$inet-$inet6-$invariants"
+            cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug -Dsctp_debug=ON -Dsctp_inet="$inet" -Dsctp_inet6="$inet6" -Dsctp_invariants="$invariants" -Dsctp_build_programs=ON
+            cmake --build "$build_dir" --parallel 2
+            ctest --test-dir "$build_dir" --output-on-failure -L smoke
+            if [[ "$inet $inet6 $invariants" == "ON ON ON" ]]; then ctest --test-dir "$build_dir" --output-on-failure -L regression; fi
+          done
+      - name: Build and test MinGW CMake x86 feature matrix
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          export PATH="/mingw32/bin:/ucrt64/bin:/usr/bin:$PATH"
+          for config in "ON ON ON" "ON ON OFF" "ON OFF ON" "ON OFF OFF" "OFF ON ON" "OFF ON OFF"; do
+            read -r inet inet6 invariants <<< "$config"
+            build_dir="build-mingw-x86-$inet-$inet6-$invariants"
+            cmake -S . -B "$build_dir" -G Ninja -DCMAKE_C_COMPILER=/mingw32/bin/gcc.exe -DCMAKE_AR=/mingw32/bin/ar.exe -DCMAKE_RANLIB=/mingw32/bin/ranlib.exe -DCMAKE_BUILD_TYPE=Debug -Dsctp_debug=ON -Dsctp_inet="$inet" -Dsctp_inet6="$inet6" -Dsctp_invariants="$invariants" -Dsctp_build_programs=ON
+            cmake --build "$build_dir" --parallel 2
+            ctest --test-dir "$build_dir" --output-on-failure -L smoke
+            if [[ "$inet $inet6 $invariants" == "ON ON ON" ]]; then ctest --test-dir "$build_dir" --output-on-failure -L regression; fi
+          done
+
+  devkitpro-test:
+    name: DevkitPro - CTest smoke and regression matrix
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    timeout-minutes: 180
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Check out switch2pc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ctj01/switch2pc
+          ref: d6233d0504bbb40efac4c872eae0068faca44c85
+          path: switch2pc
+      - name: Build CMake test applications
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVKITPRO=/opt/devkitpro
+          SWITCH_CFLAGS="-Wno-pedantic -D__SWITCH__ -D_DEFAULT_SOURCE=1 -I$DEVKITPRO/libnx/include -march=armv8-a -mtune=cortex-a57 -mtp=soft -fPIE"
+          build_cmake_switch_tests() {
+            build_dir="$1"
+            output_dir="$2"
+            invariants="$3"
+            label="$4"
+            cmake -S . -B "$build_dir" -G "Unix Makefiles" \
+              -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+              -DCMAKE_C_COMPILER="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" \
+              -DCMAKE_AR="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ar" \
+              -DCMAKE_RANLIB="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ranlib" \
+              -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+              -DCMAKE_C_FLAGS_INIT="$SWITCH_CFLAGS" -DCMAKE_BUILD_TYPE=Debug \
+              -Dsctp_build_shared_lib=OFF -Dsctp_build_programs=ON -DSCTP_SWITCH=ON \
+              -DSCTP_SWITCH_STDIO=ON \
+              -Dsctp_build_fuzzer=OFF -Dsctp_werror=OFF -Dsctp_pedantic=OFF \
+              -Dsctp_debug=ON -Dsctp_inet=ON -Dsctp_inet6=OFF \
+              -Dsctp_invariants="$invariants" -Dsctp_shutdown_trace="$invariants" \
+              -DSCTP_USE_MBEDTLS_SHA1=OFF \
+              -DSWITCH_TEST_LABEL="$label" -DSWITCH_TEST_OUTPUT_DIR="$output_dir" \
+              -DSWITCH2PC_RUNNER="$PWD/switch2pc/scripts/action_run.sh"
+            cmake --build "$build_dir" --target devkitpro-test-apps --parallel 2
+          }
+          build_cmake_switch_tests build-switch-cmake-ipv4-invariants "$PWD/build-switch-cmake-ipv4-invariants" ON all
+          build_cmake_switch_tests build-switch-cmake-ipv4-standard "$PWD/build-switch-cmake-ipv4-standard" OFF smoke
+      - name: Build switch2pc once
+        shell: bash
+        working-directory: switch2pc
+        run: |
+          set -euo pipefail
+          scripts/setup_arm64_native.sh
+          S2PC_NO_TESTS=1 scripts/build.sh
+      - name: Enable live Switch stdio logging
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i \
+            -e 's@ > "$log" 2>&1$@ 2>\&1 | tee "$log"@' \
+            -e 's@^status=\$?$@status=${PIPESTATUS[0]}@' \
+            switch2pc/scripts/action_run.sh
+          grep -Fq '2>&1 | tee "$log"' switch2pc/scripts/action_run.sh
+      - name: Run CTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir build-switch-cmake-ipv4-invariants --output-on-failure
+          ctest --test-dir build-switch-cmake-ipv4-standard -L smoke --output-on-failure

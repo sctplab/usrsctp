@@ -1,0 +1,24 @@
+# Cppcheck suppressions are deliberately narrow and tied to the current tool's analysis limits.
+# Cppcheck 2.13 reports internalAstError while expanding the BSD queue macros
+# under Win32 data models. The same files remain covered by the unix64 scan.
+internalAstError:usrsctplib/netinet/sctp_pcb.c
+internalAstError:usrsctplib/netinet/sctp_usrreq.c
+internalAstError:usrsctplib/netinet/sctputil.c
+internalAstError:usrsctplib/user_mbuf.c
+
+# Cppcheck 2.13 false positives in MinGW compiler intrinsic headers.
+legacyUninitvar:*/xmmintrin.h
+legacyUninitvar:*/emmintrin.h
+legacyUninitvar:*/avxintrin.h
+legacyUninitvar:*/avx512fintrin.h
+
+# Redundant self-assignment is in the MinGW Windows SDK header, not project code.
+selfAssignment:*/winnt.h
+
+# Cppcheck false positives in GCC 13 MinGW x86/x64 compiler intrinsic headers.
+invalidPointerCast:*/x86_64-w64-mingw32/13-win32/include/*intrin.h
+selfAssignment:*/x86_64-w64-mingw32/13-win32/include/*intrin.h
+shiftTooManyBitsSigned:*/x86_64-w64-mingw32/13-win32/include/*intrin.h
+invalidPointerCast:*/i686-w64-mingw32/13-win32/include/*intrin.h
+selfAssignment:*/i686-w64-mingw32/13-win32/include/*intrin.h
+shiftTooManyBitsSigned:*/i686-w64-mingw32/13-win32/include/*intrin.h

@@ -465,6 +465,9 @@ struct sctp_inpcb {
 
 	/* back pointer to our socket */
 	struct socket *sctp_socket;
+#if defined(__Userspace__)
+	int32_t recv_callback_closing;
+#endif
 	uint64_t sctp_features;	/* Feature flags */
 	uint32_t sctp_flags;	/* INP state flag set */
 	uint32_t sctp_mobility_features; /* Mobility  Feature flags */
@@ -586,6 +589,8 @@ int register_ulp_info (struct socket *, void *);
 int retrieve_ulp_info (struct socket *, void **);
 
 #endif
+struct sctp_recv_callback;
+
 struct sctp_tcb {
 	struct socket *sctp_socket;	/* back pointer to socket */
 	struct sctp_inpcb *sctp_ep;	/* back pointer to ep */
@@ -611,6 +616,19 @@ struct sctp_tcb {
 	int freed_from_where;
 	uint16_t rport;		/* remote port in network format */
 	uint16_t resv;
+#if defined(__Userspace__)
+	/* Receive callbacks are queued and serialized per association. */
+	struct sctp_recv_callback *recv_callback_head;
+	struct sctp_recv_callback *recv_callback_tail;
+	struct sctp_inpcb *recv_callback_inp;
+	TAILQ_ENTRY(sctp_tcb) recv_callback_pending;
+#if defined(_WIN32)
+	DWORD recv_callback_thread;
+#else
+	pthread_t recv_callback_thread;
+#endif
+	uint8_t recv_callback_active;
+#endif
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 	struct mtx tcb_mtx;
 #elif defined(SCTP_PROCESS_LEVEL_LOCKS)

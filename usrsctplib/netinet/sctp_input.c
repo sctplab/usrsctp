@@ -230,6 +230,7 @@ sctp_is_there_unsent_data(struct sctp_tcb *stcb, int so_locked)
 				TAILQ_REMOVE(&stcb->asoc.strmout[i].outqueue, sp, next);
 				stcb->asoc.ss_functions.sctp_ss_remove_from_stream(stcb, asoc, &asoc->strmout[i], sp);
 				if (sp->net) {
+					// cppcheck-suppress identicalInnerCondition
 					sctp_free_remote_addr(sp->net);
 					sp->net = NULL;
 				}
@@ -325,6 +326,7 @@ sctp_process_init(struct sctp_init_chunk *cp, struct sctp_tcb *stcb)
 						sp->data = NULL;
 					}
 					if (sp->net) {
+						// cppcheck-suppress identicalInnerCondition
 						sctp_free_remote_addr(sp->net);
 						sp->net = NULL;
 					}
@@ -632,7 +634,11 @@ sctp_handle_heartbeat_ack(struct sctp_heartbeat_chunk *cp,
 			store.sconn.sconn_len = cp->heartbeat.hb_info.addr_len;
 #endif
 			store.sconn.sconn_port = stcb->rport;
-			memcpy(&store.sconn.sconn_addr, cp->heartbeat.hb_info.address, sizeof(void *));
+			/*
+			 * The AF_CONN address is not put on the wire, so
+			 * recover it from the path this chunk was received on.
+			 */
+			store.sconn.sconn_addr = net->ro._l_addr.sconn.sconn_addr;
 		} else {
 			return;
 		}
@@ -708,6 +714,7 @@ sctp_handle_heartbeat_ack(struct sctp_heartbeat_chunk *cp,
 	if (r_net == stcb->asoc.primary_destination) {
 		if (stcb->asoc.alternate) {
 			/* release the alternate, primary is good */
+			// cppcheck-suppress identicalInnerCondition
 			sctp_free_remote_addr(stcb->asoc.alternate);
 			stcb->asoc.alternate = NULL;
 		}
@@ -2875,6 +2882,7 @@ sctp_handle_cookie_echo(struct mbuf *m, int iphlen, int offset,
 		                                vrf_id, port);
 	} else {
 		/* this is abnormal... cookie-echo on existing TCB */
+		(*stcb)->asoc.authenticated = 0;
 		had_a_existing_tcb = 1;
 		*stcb = sctp_process_cookie_existing(m, iphlen, offset,
 		                                     src, dst, sh,
@@ -3721,14 +3729,15 @@ sctp_reset_in_stream(struct sctp_tcb *stcb, uint32_t number_entries, uint16_t *l
 }
 
 static void
-sctp_reset_out_streams(struct sctp_tcb *stcb, uint32_t number_entries, uint16_t *list)
+sctp_reset_out_streams(struct sctp_tcb *stcb, uint32_t number_entries, const uint8_t *list)
 {
 	uint32_t i;
 	uint16_t temp;
 
 	if (number_entries > 0) {
 		for (i = 0; i < number_entries; i++) {
-			temp = ntohs(list[i]);
+			memcpy(&temp, list + i * sizeof(temp), sizeof(temp));
+			temp = ntohs(temp);
 			if (temp >= stcb->asoc.streamoutcnt) {
 				/* no such stream */
 				continue;
@@ -3746,14 +3755,15 @@ sctp_reset_out_streams(struct sctp_tcb *stcb, uint32_t number_entries, uint16_t 
 }
 
 static void
-sctp_reset_clear_pending(struct sctp_tcb *stcb, uint32_t number_entries, uint16_t *list)
+sctp_reset_clear_pending(struct sctp_tcb *stcb, uint32_t number_entries, const uint8_t *list)
 {
 	uint32_t i;
 	uint16_t temp;
 
 	if (number_entries > 0) {
 		for (i = 0; i < number_entries; i++) {
-			temp = ntohs(list[i]);
+			memcpy(&temp, list + i * sizeof(temp), sizeof(temp));
+			temp = ntohs(temp);
 			if (temp >= stcb->asoc.streamoutcnt) {
 				/* no such stream */
 				continue;
@@ -3861,14 +3871,20 @@ sctp_handle_stream_reset_response(struct sctp_tcb *stcb,
 
 				req_out_param = (struct sctp_stream_reset_out_request *)req_param;
 				number_entries = (lparam_len - sizeof(struct sctp_stream_reset_out_request)) / sizeof(uint16_t);
+				/*
+				 * Keep the stream list packed. Its consumers copy each
+				 * entry with memcpy, so no allocation is needed here.
+				 */
+				const uint8_t *stream_list =
+				    (const uint8_t *)req_out_param + sizeof(*req_out_param);
 				asoc->stream_reset_out_is_outstanding = 0;
 				if (asoc->stream_reset_outstanding)
 					asoc->stream_reset_outstanding--;
 				if (action == SCTP_STREAM_RESET_RESULT_PERFORMED) {
 					/* do it */
-					sctp_reset_out_streams(stcb, number_entries, req_out_param->list_of_streams);
+					sctp_reset_out_streams(stcb, number_entries, stream_list);
 				} else if (action == SCTP_STREAM_RESET_RESULT_DENIED) {
-					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_DENIED_OUT, stcb, number_entries, req_out_param->list_of_streams, SCTP_SO_NOT_LOCKED);
+					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_DENIED_OUT, stcb, number_entries, (void *)stream_list, SCTP_SO_NOT_LOCKED);
 				} else if (action == SCTP_STREAM_RESET_RESULT_IN_PROGRESS) {
 					/* Set it up so we don't stop retransmitting */
 					asoc->stream_reset_outstanding++;
@@ -3876,10 +3892,10 @@ sctp_handle_stream_reset_response(struct sctp_tcb *stcb,
 					asoc->stream_reset_out_is_outstanding = 1;
 					no_clear = 1;
 				} else {
-					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_FAILED_OUT, stcb, number_entries, req_out_param->list_of_streams, SCTP_SO_NOT_LOCKED);
+					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_FAILED_OUT, stcb, number_entries, (void *)stream_list, SCTP_SO_NOT_LOCKED);
 				}
 				if (no_clear == 0) {
-					sctp_reset_clear_pending(stcb, number_entries, req_out_param->list_of_streams);
+					sctp_reset_clear_pending(stcb, number_entries, stream_list);
 				}
 			} else if (type == SCTP_STR_RESET_IN_REQUEST) {
 				req_in_param = (struct sctp_stream_reset_in_request *)req_param;
@@ -3967,7 +3983,7 @@ sctp_handle_stream_reset_response(struct sctp_tcb *stcb,
 					stcb->asoc.sending_seq = ntohl(resp->receivers_next_tsn);
 					stcb->asoc.last_acked_seq = stcb->asoc.cumulative_tsn;
 
-					sctp_reset_out_streams(stcb, 0, (uint16_t *) NULL);
+					sctp_reset_out_streams(stcb, 0, NULL);
 					sctp_reset_in_stream(stcb, 0, (uint16_t *) NULL);
 					sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_TSN, stcb, 0, NULL, SCTP_SO_NOT_LOCKED);
 				} else if (action == SCTP_STREAM_RESET_RESULT_DENIED) {
@@ -4017,16 +4033,16 @@ sctp_handle_str_reset_request_in(struct sctp_tcb *stcb,
 			number_entries = ((len - sizeof(struct sctp_stream_reset_in_request)) / sizeof(uint16_t));
 			if (number_entries) {
 				for (i = 0; i < number_entries; i++) {
-					temp = ntohs(req->list_of_streams[i]);
+					temp = ntohs(((uint16_t *)((uint8_t *)req + sizeof(*req)))[i]);
 					if (temp >= stcb->asoc.streamoutcnt) {
 						asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
 						goto bad_boy;
 					}
-					req->list_of_streams[i] = temp;
+					((uint16_t *)((uint8_t *)req + sizeof(*req)))[i] = temp;
 				}
 				for (i = 0; i < number_entries; i++) {
-					if (stcb->asoc.strmout[req->list_of_streams[i]].state == SCTP_STREAM_OPEN) {
-						stcb->asoc.strmout[req->list_of_streams[i]].state = SCTP_STREAM_RESET_PENDING;
+					if (stcb->asoc.strmout[((uint16_t *)((uint8_t *)req + sizeof(*req)))[i]].state == SCTP_STREAM_OPEN) {
+						stcb->asoc.strmout[((uint16_t *)((uint8_t *)req + sizeof(*req)))[i]].state = SCTP_STREAM_RESET_PENDING;
 					}
 				}
 			} else {
@@ -4099,7 +4115,7 @@ sctp_handle_str_reset_request_tsn(struct sctp_tcb *stcb,
 			asoc->last_sending_seq[0] = asoc->sending_seq;
 			asoc->last_base_tsnsent[1] = asoc->last_base_tsnsent[0];
 			asoc->last_base_tsnsent[0] = asoc->mapping_array_base_tsn;
-			sctp_reset_out_streams(stcb, 0, (uint16_t *) NULL);
+			sctp_reset_out_streams(stcb, 0, NULL);
 			sctp_reset_in_stream(stcb, 0, (uint16_t *) NULL);
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_PERFORMED;
 			sctp_ulp_notify(SCTP_NOTIFY_STR_RESET_TSN, stcb, 0, NULL, SCTP_SO_NOT_LOCKED);
@@ -4126,6 +4142,7 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 {
 	uint32_t seq, tsn;
 	int number_entries, len;
+	uint16_t stream_list[SCTP_CHUNK_BUFFER_SIZE / sizeof(uint16_t)];
 	struct sctp_association *asoc = &stcb->asoc;
 
 	seq = ntohl(req->request_seq);
@@ -4134,6 +4151,15 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 	if (asoc->str_reset_seq_in == seq) {
 		len = ntohs(req->ph.param_length);
 		number_entries = ((len - sizeof(struct sctp_stream_reset_out_request)) / sizeof(uint16_t));
+		/*
+		 * Reject a truncated parameter before reading its peer-controlled
+		 * stream list. The fixed local array is large enough for every
+		 * complete parameter copied by sctp_handle_stream_reset().
+		 */
+		if (!trunc && number_entries > 0) {
+			memcpy(stream_list, (uint8_t *)req + sizeof(*req),
+			       number_entries * sizeof(uint16_t));
+		}
 		/*
 		 * the sender is resetting, handle the list issue.. we must
 		 * a) verify if we can do the reset, if so no problem b) If
@@ -4149,9 +4175,10 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
 		} else if (trunc) {
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
-		} else if (SCTP_TSN_GE(asoc->cumulative_tsn, tsn)) {
+		} else if (TAILQ_EMPTY(&asoc->resetHead) &&
+		           SCTP_TSN_GE(asoc->cumulative_tsn, tsn)) {
 			/* we can do it now */
-			sctp_reset_in_stream(stcb, number_entries, req->list_of_streams);
+			sctp_reset_in_stream(stcb, number_entries, number_entries > 0 ? stream_list : NULL);
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_PERFORMED;
 		} else {
 			/*
@@ -4173,7 +4200,7 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 			liste->seq = seq;
 			liste->tsn = tsn;
 			liste->number_entries = number_entries;
-			memcpy(&liste->list_of_streams, req->list_of_streams, number_entries * sizeof(uint16_t));
+			memcpy(&liste->list_of_streams, stream_list, number_entries * sizeof(uint16_t));
 			TAILQ_INSERT_TAIL(&asoc->resetHead, liste, next_resp);
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_IN_PROGRESS;
 		}
@@ -4741,6 +4768,7 @@ sctp_process_control(struct mbuf *m, int iphlen, int *offset, int length,
 
 	if (stcb) {
 		SCTP_TCB_LOCK_ASSERT(stcb);
+		stcb->asoc.authenticated = 0;
 	}
 	/* validate chunk header length... */
 	if (ntohs(ch->chunk_length) < sizeof(*ch)) {
@@ -4831,6 +4859,9 @@ sctp_process_control(struct mbuf *m, int iphlen, int *offset, int length,
 				SCTP_INP_DECR_REF(inp);
 			}
 
+			if (stcb != NULL) {
+				stcb->asoc.authenticated = 0;
+			}
 			/* now go back and verify any auth chunk to be sure */
 			if (auth_skipped && (stcb != NULL)) {
 				struct sctp_auth_chunk *auth;
@@ -5005,7 +5036,7 @@ sctp_process_control(struct mbuf *m, int iphlen, int *offset, int length,
 			}
 			sctp_handle_init(m, iphlen, *offset, src, dst, sh,
 			                 (struct sctp_init_chunk *)ch, inp,
-			                 stcb, *netp,
+			                 stcb, (netp != NULL) ? *netp : NULL,
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 			                 mflowtype, mflowid,
 #endif
@@ -5446,7 +5477,8 @@ sctp_process_control(struct mbuf *m, int iphlen, int *offset, int length,
 			if (chk_length != sizeof(struct sctp_cwr_chunk)) {
 				break;
 			}
-			sctp_handle_ecn_cwr((struct sctp_cwr_chunk *)ch, stcb, *netp);
+			sctp_handle_ecn_cwr((struct sctp_cwr_chunk *)ch, stcb,
+			                    (netp != NULL) ? *netp : NULL);
 			break;
 		case SCTP_SHUTDOWN_COMPLETE:
 			SCTPDBG(SCTP_DEBUG_INPUT3, "SCTP_SHUTDOWN_COMPLETE, stcb %p\n", (void *)stcb);
@@ -5777,7 +5809,7 @@ validate_cksum:
 					if (net->port == 0) {
 						/* UDP encapsulation turned on. */
 						net->mtu -= sizeof(struct udphdr);
-						if (stcb->asoc.smallest_mtu > net->mtu) {
+						if ((stcb != NULL) && (stcb->asoc.smallest_mtu > net->mtu)) {
 							sctp_pathmtu_adjustment(stcb, net->mtu, true);
 						}
 					} else if (port == 0) {
@@ -5846,7 +5878,7 @@ cksum_validated:
 		if (net->port == 0) {
 			/* UDP encapsulation turned on. */
 			net->mtu -= sizeof(struct udphdr);
-			if (stcb->asoc.smallest_mtu > net->mtu) {
+			if ((stcb != NULL) && (stcb->asoc.smallest_mtu > net->mtu)) {
 				sctp_pathmtu_adjustment(stcb, net->mtu, true);
 			}
 		} else if (port == 0) {
@@ -5937,16 +5969,15 @@ cksum_validated:
 	}
 #if defined(__Userspace__)
 	if ((stcb != NULL) &&
-	    ((stcb->sctp_ep->sctp_flags & SCTP_PCB_FLAGS_SOCKET_GONE) == 0) &&
 	    (stcb->sctp_socket != NULL)) {
 		if (stcb->sctp_socket->so_head != NULL) {
 			upcall_socket = stcb->sctp_socket->so_head;
 		} else {
 			upcall_socket = stcb->sctp_socket;
 		}
-		SOCK_LOCK(upcall_socket);
-		soref(upcall_socket);
-		SOCK_UNLOCK(upcall_socket);
+		if (!sotryref(upcall_socket)) {
+			upcall_socket = NULL;
+		}
 	}
 #endif
 	if (IS_SCTP_CONTROL(ch)) {
@@ -6040,16 +6071,15 @@ cksum_validated:
 	}
 #if defined(__Userspace__)
 	if ((upcall_socket == NULL) &&
-	    ((stcb->sctp_ep->sctp_flags & SCTP_PCB_FLAGS_SOCKET_GONE) == 0) &&
 	    (stcb->sctp_socket != NULL)) {
 		if (stcb->sctp_socket->so_head != NULL) {
 			upcall_socket = stcb->sctp_socket->so_head;
 		} else {
 			upcall_socket = stcb->sctp_socket;
 		}
-		SOCK_LOCK(upcall_socket);
-		soref(upcall_socket);
-		SOCK_UNLOCK(upcall_socket);
+		if (!sotryref(upcall_socket)) {
+			upcall_socket = NULL;
+		}
 	}
 #endif
 
@@ -6192,6 +6222,8 @@ trigger_send:
 		SCTP_TCB_UNLOCK(stcb);
 	}
 #if defined(__Userspace__)
+	/* Drain only after packet processing has released its TCB lock. */
+	sctp_dispatch_recv_callbacks();
 	if (upcall_socket != NULL) {
 		if (upcall_socket->so_upcall != NULL) {
 			if (soreadable(upcall_socket) ||

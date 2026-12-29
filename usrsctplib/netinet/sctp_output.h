@@ -212,7 +212,11 @@ sctp_send_operr_to(struct sockaddr *, struct sockaddr *,
 int
 sctp_sosend(struct socket *so,
     struct sockaddr *addr,
+#if defined(__Userspace__)
+    sctp_uio_t *uio,
+#else
     struct uio *uio,
+#endif
     struct mbuf *top,
     struct mbuf *control,
 #if defined(__APPLE__) && !defined(__Userspace__)

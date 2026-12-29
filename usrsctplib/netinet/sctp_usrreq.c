@@ -6677,6 +6677,7 @@ sctp_setopt(struct socket *so, int optname, void *optval, size_t optsize,
 						if ((stcb->asoc.alternate) &&
 						    ((net->dest_state & SCTP_ADDR_PF) == 0) &&
 						    (net->dest_state & SCTP_ADDR_REACHABLE)) {
+							// cppcheck-suppress identicalInnerCondition
 							sctp_free_remote_addr(stcb->asoc.alternate);
 							stcb->asoc.alternate = NULL;
 						}
@@ -7812,6 +7813,9 @@ sctp_setopt(struct socket *so, int optname, void *optval, size_t optsize,
 		error = ENOPROTOOPT;
 		break;
 	} /* end switch (opt) */
+#if defined(__Userspace__)
+	sctp_dispatch_recv_callbacks();
+#endif
 	return (error);
 }
 
@@ -7963,10 +7967,12 @@ sctp_connect(struct socket *so, struct mbuf *nam, struct proc *p)
 		struct sockaddr_in6 *sin6;
 
 #endif
+#if !defined(__sun)
 		if (addr->sa_len != sizeof(struct sockaddr_in6)) {
 			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ, EINVAL);
 			return (EINVAL);
 		}
+#endif
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 		sin6 = (struct sockaddr_in6 *)addr;
 		if (p != NULL && (error = prison_remote_ip6(p->td_ucred, &sin6->sin6_addr)) != 0) {
@@ -7985,10 +7991,12 @@ sctp_connect(struct socket *so, struct mbuf *nam, struct proc *p)
 
 #endif
 #if !defined(_WIN32)
+#if !defined(__sun)
 		if (addr->sa_len != sizeof(struct sockaddr_in)) {
 			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ, EINVAL);
 			return (EINVAL);
 		}
+#endif
 #endif
 #if defined(__FreeBSD__) && !defined(__Userspace__)
 		sin = (struct sockaddr_in *)addr;
@@ -8130,6 +8138,7 @@ sctpconn_connect(struct socket *so, struct sockaddr *addr)
 	void *p = NULL;
 	int error = 0;
 	int create_lock_on = 0;
+	int conninput_defer_started = 0;
 	uint32_t vrf_id;
 	struct sctp_inpcb *inp;
 	struct sctp_tcb *stcb = NULL;
@@ -8257,6 +8266,9 @@ sctpconn_connect(struct socket *so, struct sockaddr *addr)
 	}
 #endif
 	/* We are GOOD to go */
+	if ((error = sctp_conninput_defer_start()) != 0)
+		goto out_now;
+	conninput_defer_started = 1;
 	stcb = sctp_aloc_assoc_connected(inp, addr, &error, 0, 0, vrf_id,
 	                                 inp->sctp_ep.pre_open_stream_count,
 	                                 inp->sctp_ep.port, p,
@@ -8276,6 +8288,8 @@ sctpconn_connect(struct socket *so, struct sockaddr *addr)
 	}
 
 	SCTP_INP_DECR_REF(inp);
+	if (conninput_defer_started)
+		sctp_conninput_drain();
 	return (error);
 }
 #endif
@@ -8608,6 +8622,7 @@ sctp_accept(struct socket *so, struct sockaddr **addr)
 	{
 		struct sockaddr_in *sin;
 
+		// cppcheck-suppress nullPointerOutOfMemory
 		SCTP_MALLOC_SONAME(sin, struct sockaddr_in *, sizeof *sin);
 		if (sin == NULL)
 			return (ENOMEM);
@@ -8626,6 +8641,7 @@ sctp_accept(struct socket *so, struct sockaddr **addr)
 	{
 		struct sockaddr_in6 *sin6;
 
+		// cppcheck-suppress nullPointerOutOfMemory
 		SCTP_MALLOC_SONAME(sin6, struct sockaddr_in6 *, sizeof *sin6);
 		if (sin6 == NULL)
 			return (ENOMEM);
@@ -8661,6 +8677,7 @@ sctp_accept(struct socket *so, struct sockaddr **addr)
 	{
 		struct sockaddr_conn *sconn;
 
+		// cppcheck-suppress nullPointerOutOfMemory
 		SCTP_MALLOC_SONAME(sconn, struct sockaddr_conn *, sizeof(struct sockaddr_conn));
 		if (sconn == NULL) {
 			return (ENOMEM);

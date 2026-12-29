@@ -80,7 +80,8 @@ in6_sin6_2_sin(struct sockaddr_in *sin, struct sockaddr_in6 *sin6)
 	temp = temp | sin6->sin6_addr.s6_addr16[6];
 	sin->sin_addr.s_addr = temp;
 #else
-	sin->sin_addr.s_addr = sin6->sin6_addr.s6_addr32[3];
+	memcpy(&sin->sin_addr.s_addr, &sin6->sin6_addr.s6_addr[12],
+	       sizeof(sin->sin_addr.s_addr));
 #endif
 }
 
@@ -111,10 +112,10 @@ in6_sin_2_v4mapsin6(const struct sockaddr_in *sin, struct sockaddr_in6 *sin6)
 	((uint32_t *)&sin6->sin6_addr)[2] = htonl(0xffff);
 	((uint32_t *)&sin6->sin6_addr)[3] = sin->sin_addr.s_addr;
 #else
-	sin6->sin6_addr.s6_addr32[0] = 0;
-	sin6->sin6_addr.s6_addr32[1] = 0;
-	sin6->sin6_addr.s6_addr32[2] = htonl(0xffff);
-	sin6->sin6_addr.s6_addr32[3] = sin->sin_addr.s_addr;
+	sin6->sin6_addr.s6_addr[10] = 0xff;
+	sin6->sin6_addr.s6_addr[11] = 0xff;
+	memcpy(&sin6->sin6_addr.s6_addr[12], &sin->sin_addr.s_addr,
+	       sizeof(sin->sin_addr.s_addr));
 #endif
 }
 #endif

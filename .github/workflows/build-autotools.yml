@@ -1,0 +1,225 @@
+name: Autotools build
+
+on:
+  push:
+    branches: [master, 'release/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: autotools-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux - Ubuntu 24.04 Autotools build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool pkg-config
+      - name: Bootstrap, configure and build
+        run: |
+          set -eux
+          ./bootstrap
+          ./configure
+          make -j2
+
+  debian:
+    name: Linux - Debian 14 (Forky) Autotools install and pkg-config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build, install and verify pkg-config in Debian Forky
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src debian:forky bash -euxo pipefail -c '
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential autoconf automake libtool pkg-config
+            ./bootstrap
+            ./configure --prefix=/usr/local --enable-pkg-config
+            make -j2
+            make install
+            pkg-config --exists usrsctp
+            pkg-config --modversion usrsctp
+            pkg-config --cflags usrsctp
+            pkg-config --libs usrsctp
+            '
+
+  macos:
+    name: macOS - Autotools build
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: brew install autoconf automake libtool make
+      - name: Bootstrap, configure and build
+        run: |
+          set -eux
+          ./bootstrap
+          ./configure
+          gmake -j2
+
+  freebsd:
+    name: FreeBSD 15 - Autotools build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
+        with:
+          release: "15"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg install -y gmake autoconf automake libtool pkgconf
+          run: |
+            set -eux
+            ./bootstrap
+            ./configure
+            gmake -j2
+
+  netbsd:
+    name: NetBSD 10 - Autotools build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d
+        with:
+          release: "10"
+          cpu: 2
+          disable-cache: true
+          sync: scp
+          prepare: |
+            set -ex
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin${PATH:+:${PATH}}"
+            export PKG_PATH="https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q2/All/"
+            /usr/sbin/pkg_add -u gmake autoconf automake libtool
+          run: |
+            set -eux
+            export CFLAGS="-Wno-error=address-of-packed-member"
+            ./bootstrap
+            ./configure
+            gmake -j2
+
+  openbsd:
+    name: OpenBSD 7.8 - Autotools build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
+        with:
+          release: "7.8"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg_add gmake autoconf%2.72 automake%1.18 libtool
+          run: |
+            set -eux
+            export AUTOCONF_VERSION=2.72
+            export AUTOMAKE_VERSION=1.18
+            ./bootstrap
+            ./configure
+            gmake -j2
+
+  dragonflybsd:
+    name: DragonFlyBSD 6 - Autotools build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2
+        with:
+          release: "6"
+          cpu: 2
+          disable-cache: true
+          prepare: pkg install -y gmake autoconf automake libtool pkgconf
+          run: |
+            set -eux
+            ./bootstrap
+            ./configure
+            gmake -j2
+
+  raspbian-arm:
+    name: Raspberry Pi OS ARMv7 - Autotools build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: pguyot/arm-runner-action@e1773de1ed6eb61848f5693de824d836f0b0ea25
+        with:
+          base_image: raspios_lite:latest
+          cpu: cortex-a7
+          cpu_info: cpuinfo/raspberrypi_3b
+          optimize_image: false
+          commands: |
+            set -eux
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential autoconf automake libtool pkg-config
+            ./bootstrap
+            ./configure
+            make -j2
+
+  openindiana:
+    name: OpenIndiana - Autotools build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/openindiana-vm@b0669479e0325a25198dc7ed2a4b6089e98f91b3
+        with:
+          release: "202604-build"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install --accept developer/build/gnu-make developer/build/autoconf developer/build/automake developer/build/libtool || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: |
+            set -eux
+            ./bootstrap
+            ./configure
+            gmake -j2
+
+  solaris:
+    name: Solaris 11.4 - Autotools build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7
+        with:
+          release: "11.4-gcc"
+          cpu: 2
+          disable-cache: true
+          prepare: |
+            pkg install --accept developer/build/gnu-make developer/build/autoconf developer/build/automake developer/build/libtool || { status=$?; [ "$status" -eq 4 ] || exit "$status"; }
+          run: |
+            set -eux
+            ./bootstrap
+            ./configure
+            gmake -j2
+
+  gnu-hurd:
+    name: GNU Hurd 2025 - Autotools build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: vmactions/hurd-vm@430b769cb10d4019d62abb78fa4c48d29ef51765
+        with:
+          release: "2025"
+          arch: x86_64
+          mem: 4096
+          cpu: 1
+          sync: rsync
+          disable-cache: true
+          prepare: |
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential autoconf automake libtool pkg-config
+          run: |
+            set -eux
+            export CFLAGS="-D_GNU_SOURCE -pthread"
+            ./bootstrap
+            ./configure
+            make -j2

@@ -119,6 +119,8 @@ static inline void atomic_init(void) {} /* empty when we are not using atomic_mt
 	int32_t oldval; \
 	oldval = atomic_fetchadd_int(addr, -val); \
 	if (oldval < val) { \
+		fprintf(stderr, "%s:%d (%s): counter %p old=%d decrement=%d\n", \
+		        __FILE__, __LINE__, __func__, (void *)(addr), oldval, (int)(val)); \
 		panic("Counter goes negative"); \
 	} \
 }
