@@ -62,8 +62,8 @@ jobs:
         run: CMAKE_BUILD_TYPE=RelWithDebInfo BUILD_ROOT=build-cmake-relwithdebinfo TEST_TIMEOUT_SECONDS=1800 sh .github/scripts/cmake-feature-matrix.sh matrix-test make
 
   macos:
-    name: macOS 15 Intel - CTest smoke and regression matrix
-    runs-on: macos-15-intel
+    name: macOS - CTest smoke and regression matrix
+    runs-on: macos-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
